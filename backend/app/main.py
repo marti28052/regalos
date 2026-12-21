@@ -1,14 +1,18 @@
+import hashlib
+import html
 import os
+import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import images, schemas
+from . import images, linkpreview, ogcard, schemas
 from .auth import create_token, current_user, hash_password, verify_password
 from .db import Base, engine, get_db
 from .models import Follow, Reservation, User, Wish
@@ -21,7 +25,11 @@ HOLDING = ("active", "gifted")  # estados de reserva que bloquean el deseo
 NEW_COLUMNS = [
     ("wishes", "image_filename", "VARCHAR(100)"),
     ("users", "avatar_filename", "VARCHAR(100)"),
+    ("users", "list_public", "BOOLEAN NOT NULL DEFAULT TRUE"),
 ]
+
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+USERNAME_RE = re.compile(r"^[a-z0-9_.-]{3,30}$")
 
 
 def ensure_columns() -> None:
@@ -145,8 +153,20 @@ def login(data: schemas.LoginIn, db: Session = Depends(get_db)):
     return schemas.TokenOut(access_token=create_token(user.id))
 
 
-@app.get("/me", response_model=schemas.UserOut)
+@app.get("/me", response_model=schemas.MeOut)
 def me(user: User = Depends(current_user)):
+    return user
+
+
+@app.patch("/me", response_model=schemas.MeOut)
+def update_me(data: schemas.MeUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    changes = data.model_dump(exclude_unset=True, exclude_none=True)
+    if "display_name" in changes:
+        changes["display_name"] = changes["display_name"].strip()
+    for key, value in changes.items():
+        setattr(user, key, value)
+    db.commit()
+    db.refresh(user)
     return user
 
 
@@ -418,3 +438,170 @@ def my_reservations(user: User = Depends(current_user), db: Session = Depends(ge
         for r in rows
         if r.wish_id in valid and valid[r.wish_id].id == r.id
     ]
+
+
+# ---------- autocompletar desde link ----------
+
+_rate: dict[int, list[float]] = {}
+
+
+def rate_limit(user_id: int, limit: int = 30, window: float = 60.0) -> None:
+    now = time.monotonic()
+    recent = [t for t in _rate.get(user_id, []) if now - t < window]
+    if len(recent) >= limit:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Demasiados pedidos, espera un minuto")
+    recent.append(now)
+    _rate[user_id] = recent
+
+
+@app.post("/link-preview", response_model=schemas.LinkPreviewOut)
+async def link_preview(data: schemas.LinkIn, user: User = Depends(current_user)):
+    rate_limit(user.id)
+    try:
+        return await linkpreview.preview(data.url)
+    except linkpreview.FetchError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+
+
+@app.post("/wishes/{wish_id}/image-from-url", response_model=schemas.WishOwnOut)
+async def wish_image_from_url(
+    wish_id: int, data: schemas.LinkIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    wish = get_own_wish(db, wish_id, user)
+    rate_limit(user.id)
+    try:
+        raw = await linkpreview.fetch_image(data.url, images.MAX_UPLOAD_BYTES)
+    except linkpreview.FetchError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    content = images.process_image(raw)
+    new_name = images.save_image(content)
+    old_name = wish.image_filename
+    wish.image_filename = new_name
+    db.commit()
+    db.refresh(wish)
+    images.delete_image(old_name)
+    return wish
+
+
+# ---------- lista publica y vista previa para compartir ----------
+
+def public_user(db: Session, username: str) -> User:
+    username = username.lower()
+    user = db.scalar(select(User).where(User.username == username)) if USERNAME_RE.match(username) else None
+    if user is None or not user.list_public:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Lista no encontrada o privada")
+    return user
+
+
+def active_wishes(db: Session, user: User) -> list[Wish]:
+    return db.scalars(
+        select(Wish)
+        .where(Wish.owner_id == user.id, Wish.status == "active")
+        .order_by(Wish.priority, Wish.created_at.desc())
+    ).all()
+
+
+def base_url(request: Request) -> str:
+    if PUBLIC_BASE_URL:
+        return PUBLIC_BASE_URL
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    if proto not in ("http", "https"):
+        proto = "https"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost"
+    host = host.split(",")[0].strip()
+    if not re.fullmatch(r"[A-Za-z0-9.\-\[\]:]+", host):
+        host = "localhost"
+    return f"{proto}://{host}"
+
+
+@app.get("/public/users/{username}", response_model=schemas.PublicListOut)
+def public_list(username: str, db: Session = Depends(get_db)):
+    user = public_user(db, username)
+    wishes = active_wishes(db, user)
+    reserved = holding_reservations(db, [w.id for w in wishes])
+    return schemas.PublicListOut(
+        user=user,
+        wishes=[
+            schemas.PublicWishOut(
+                id=w.id, title=w.title, description=w.description, url=w.url,
+                price_estimate=w.price_estimate, priority=w.priority, created_at=w.created_at,
+                image_filename=w.image_filename, reserved=w.id in reserved,
+            )
+            for w in wishes
+        ],
+    )
+
+
+def _card_version(user: User, wishes: list[Wish]) -> str:
+    key = "|".join([user.display_name, user.avatar_filename or "", str(len(wishes))]
+                   + [w.image_filename or "" for w in wishes[:4]])
+    return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+@app.get("/share/{username}/og.jpg")
+def share_image(username: str, db: Session = Depends(get_db)):
+    user = public_user(db, username)
+    wishes = active_wishes(db, user)
+    content = ogcard.render(user, len(wishes), [w.image_filename for w in wishes if w.image_filename])
+    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=600"})
+
+
+SHARE_TEMPLATE = """<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<meta name="description" content="{desc}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Regalos">
+<meta property="og:locale" content="es_AR">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{desc}">
+<meta property="og:url" content="{url}">
+{image_tags}
+<meta name="twitter:card" content="{card}">
+</head>
+<body>
+<p><a href="{spa}">Abrir {title}</a></p>
+<script>location.replace({spa_js});</script>
+</body>
+</html>
+"""
+
+
+@app.get("/share/{username}", response_class=HTMLResponse)
+def share_page(username: str, request: Request, db: Session = Depends(get_db)):
+    base = base_url(request)
+    try:
+        user = public_user(db, username)
+    except HTTPException:
+        # La web muestra "no existe o es privada" (o la lista, si quien entra tiene cuenta)
+        name = username.lower()
+        spa = f"/#/l/{name}" if USERNAME_RE.match(name) else "/"
+        page = SHARE_TEMPLATE.format(
+            title="Regalos", desc="Listas de deseos para regalar algo \u00fatil.", url=html.escape(base + "/"),
+            image_tags="", card="summary", spa=html.escape(spa), spa_js=f'"{spa}"',
+        )
+        return HTMLResponse(page, status_code=404)
+
+    wishes = active_wishes(db, user)
+    name = user.display_name.strip()
+    n = len(wishes)
+    count = "1 deseo" if n == 1 else f"{n} deseos"
+    title = f"Lista de deseos de {name}"
+    desc = f"{count}. Mir\u00e1 qu\u00e9 le gustar\u00eda y reserv\u00e1 un regalo sin repetir."
+    image = f"{base}/api/share/{user.username}/og.jpg?v={_card_version(user, wishes)}"
+    image_tags = "\n".join([
+        f'<meta property="og:image" content="{html.escape(image)}">',
+        '<meta property="og:image:type" content="image/jpeg">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        f'<meta property="og:image:alt" content="{html.escape(title)}">',
+    ])
+    spa = f"/#/l/{user.username}"
+    page = SHARE_TEMPLATE.format(
+        title=html.escape(title), desc=html.escape(desc), url=html.escape(f"{base}/l/{user.username}"),
+        image_tags=image_tags, card="summary_large_image", spa=html.escape(spa), spa_js=f'"{spa}"',
+    )
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})

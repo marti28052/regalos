@@ -23,6 +23,7 @@ services:
       JWT_DAYS: ${JWT_DAYS:-7}
       RESERVATION_DAYS: ${RESERVATION_DAYS:-7}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-8}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
     volumes:
       - uploads:/data/uploads
     depends_on:

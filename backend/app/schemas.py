@@ -40,6 +40,16 @@ class UserOut(BaseModel):
         return build_image_url(self.avatar_filename)
 
 
+class MeOut(UserOut):
+    email: str
+    list_public: bool
+
+
+class MeUpdate(BaseModel):
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    list_public: Optional[bool] = None
+
+
 class UserSearchOut(UserOut):
     following: bool
 
@@ -98,3 +108,26 @@ class MyReservationOut(BaseModel):
     expires_at: datetime
     wish: WishOwnOut
     owner: UserOut
+
+
+class PublicWishOut(WishOwnOut):
+    reserved: bool
+
+
+class PublicListOut(BaseModel):
+    user: UserOut
+    wishes: list[PublicWishOut]
+
+
+class LinkIn(BaseModel):
+    url: str = Field(min_length=8, max_length=2000, pattern=r"^https?://")
+
+
+class LinkPreviewOut(BaseModel):
+    url: str
+    title: Optional[str] = None
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+    price: Optional[float] = None
+    currency: Optional[str] = None
+    site: Optional[str] = None

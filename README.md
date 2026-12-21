@@ -9,6 +9,10 @@ Sistema web de listas de deseos para regalar algo util sin gran esfuerzo economi
 - Cuando lo compra, lo marca como "ya lo compre" y la reserva deja de vencer.
 - El que lo recibe lo saca de su lista con "Ya lo recibi".
 - El duenio de la lista nunca ve quien reservo que: es sorpresa.
+- Cada lista tiene un link publico (`/l/<usuario>`) para mandar por WhatsApp: se ve sin cuenta,
+  con vista previa (foto, nombre y cantidad de deseos). Para reservar hay que crear cuenta, y al
+  registrarse se sigue automaticamente a esa persona. Se puede hacer privada desde "Mi perfil".
+- Al cargar un deseo se puede pegar el link del producto y se completan solos titulo, precio y foto.
 
 ## Stack
 
@@ -118,7 +122,8 @@ python -m pytest -q tests        # usa SQLite
 |--------|------|-------------|
 | POST | /auth/register | Alta de usuario, devuelve token |
 | POST | /auth/login | Login, devuelve token |
-| GET | /me | Usuario actual |
+| GET | /me | Usuario actual (incluye email y list_public) |
+| PATCH | /me | Cambiar nombre para mostrar o lista publica/privada |
 | POST | /me/avatar | Subir/reemplazar avatar (multipart, campo `file`, se recorta 256x256) |
 | DELETE | /me/avatar | Quitar avatar |
 | GET | /wishes/mine | Mi lista |
@@ -129,6 +134,11 @@ python -m pytest -q tests        # usa SQLite
 | POST | /wishes/{id}/image | Subir/reemplazar foto (multipart, campo `file`) |
 | DELETE | /wishes/{id}/image | Quitar foto |
 | GET | /uploads/{archivo} | Servir foto (sin token, nombre aleatorio) |
+| POST | /link-preview | Datos de un link de producto: titulo, foto, precio |
+| POST | /wishes/{id}/image-from-url | Bajar la foto de un link y usarla en el deseo |
+| GET | /public/users/{usuario} | Lista publica, sin token |
+| GET | /share/{usuario} | HTML con Open Graph para WhatsApp (nginx lo sirve en /l/{usuario}) |
+| GET | /share/{usuario}/og.jpg | Imagen 1200x630 de la vista previa |
 | GET | /users/search?q= | Buscar personas |
 | GET | /following | Personas que sigo |
 | POST/DELETE | /users/{username}/follow | Seguir / dejar de seguir |
@@ -139,6 +149,31 @@ python -m pytest -q tests        # usa SQLite
 | GET | /reservations/mine | Mis reservas vigentes |
 
 Todas las rutas van bajo `/api` cuando se accede por nginx.
+
+## Links compartidos
+
+El link de cada lista es `https://<host>/l/<usuario>`. WhatsApp, Telegram, etc. leen las
+etiquetas Open Graph de esa pagina y muestran una tarjeta con la foto, el nombre y las fotos
+de los productos. Para que la vista previa funcione desde afuera:
+
+- El sitio tiene que ser accesible desde internet (WhatsApp baja la pagina desde sus servidores).
+- Conviene definir `PUBLIC_BASE_URL` en `.env` (ej: `https://regalos.midominio.com.ar`).
+  Si esta vacio se arma con el host de cada pedido.
+- WhatsApp guarda la vista previa en cache varios dias: si cambias la foto, puede tardar en verse.
+
+## Autocompletar desde link (seguridad)
+
+El backend descarga la pagina del link que pega el usuario. Para que no se pueda usar para
+llegar a la red interna (SSRF):
+
+- solo http/https, puertos 80, 443, 8080 y 8443, sin usuario:clave en la URL
+- todas las IPs del dominio tienen que ser publicas (se bloquea 127.x, 10.x, 172.16-31.x,
+  192.168.x, 169.254.x, 100.64.x, IPv6 locales, etc.), y se revalida en cada redireccion
+- la conexion va a la IP ya validada (no se resuelve dos veces), con el nombre en Host/SNI y
+  el certificado validado contra el nombre
+- limites: 8 s, 2 MB de HTML, 8 MB de imagen, 30 pedidos por minuto por usuario
+
+Algunas tiendas bloquean pedidos automaticos; en ese caso la web avisa y se completa a mano.
 
 ## Pendientes / ideas
 

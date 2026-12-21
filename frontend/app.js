@@ -125,12 +125,38 @@ async function loadMe() {
 
 // ---------- vistas ----------
 
+// Lista ajena desde la que llego alguien sin cuenta (para seguirla al registrarse)
+function getPending() {
+  try { return sessionStorage.getItem("regalos_pending_follow"); } catch (e) { return null; }
+}
+function setPending(username) {
+  try {
+    if (username) sessionStorage.setItem("regalos_pending_follow", username);
+    else sessionStorage.removeItem("regalos_pending_follow");
+  } catch (e) { /* sin storage: se pierde el atajo, nada mas */ }
+}
+
+async function afterLogin() {
+  await loadMe();
+  const pending = getPending();
+  setPending(null);
+  if (pending && pending !== me.username) {
+    try { await api(`/users/${encodeURIComponent(pending)}/follow`, { method: "POST" }); } catch (e) { /* ignorar */ }
+    location.hash = "#/u/" + encodeURIComponent(pending);
+  } else {
+    location.hash = "#/mine";
+  }
+}
+
 function renderAuth(mode) {
   const isLogin = mode === "login";
+  const pending = getPending();
   view.innerHTML = `
     <div class="auth card">
       <h1>${isLogin ? "Entrar" : "Crear cuenta"}</h1>
-      <p class="sub" style="text-align:center">Listas de deseos para regalar algo \u00fatil</p>
+      <p class="sub" style="text-align:center">${pending
+        ? `Para reservar en la lista de <b>@${esc(pending)}</b> necesit\u00e1s una cuenta. As\u00ed nadie m\u00e1s compra lo mismo.`
+        : "Listas de deseos para regalar algo \u00fatil"}</p>
       <form id="authForm">
         <label>Usuario
           <input name="username" required autocomplete="username" placeholder="ej: martin">
@@ -159,8 +185,7 @@ function renderAuth(mode) {
       const res = await api(isLogin ? "/auth/login" : "/auth/register", { method: "POST", body: data });
       token = res.access_token;
       localStorage.setItem("token", token);
-      await loadMe();
-      location.hash = "#/mine";
+      await afterLogin();
     } catch (e) {
       toast(e.message, true);
     }
@@ -174,16 +199,17 @@ async function renderMine() {
 
   view.innerHTML = `
     <h1>Mi lista de deseos</h1>
-    <p class="sub">Compart\u00ed tu usuario <b>@${esc(me.username)}</b> para que te encuentren.
-      No vas a ver qui\u00e9n reserv\u00f3 qu\u00e9: es sorpresa.</p>
+    <p class="sub">No vas a ver qui\u00e9n reserv\u00f3 qu\u00e9: es sorpresa.</p>
+    ${shareBox()}
 
     <div class="card">
       <form id="wishForm" class="grid">
+        <label class="full">Link del producto (opcional)
+          <input name="url" type="url" placeholder="Peg\u00e1 el link y completamos el resto" value="${esc(editing ? editing.url : "")}">
+        </label>
+        <div class="full link-preview hidden" id="linkPreview"></div>
         <label class="full">Qu\u00e9 te gustar\u00eda
           <input name="title" required maxlength="200" value="${esc(editing ? editing.title : "")}">
-        </label>
-        <label>Link (opcional)
-          <input name="url" type="url" placeholder="https://..." value="${esc(editing ? editing.url : "")}">
         </label>
         <label>Precio aproximado (opcional)
           <input name="price_estimate" type="number" min="0" step="0.01"
@@ -231,15 +257,22 @@ async function renderMine() {
         </div>`).join("")}
     </div>`;
 
+  preview = null;
+  bindShareBox();
+  bindLinkPreview(document.getElementById("wishForm"));
+
   document.getElementById("wishForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const d = formData(ev.target);
     d.priority = Number(d.priority);
     d.price_estimate = d.price_estimate == null ? null : Number(d.price_estimate);
     delete d.image;
+    delete d.use_preview_image;
     const id = editingId;
     const fileInput = ev.target.querySelector('input[name="image"]');
     const file = fileInput && fileInput.files.length ? fileInput.files[0] : null;
+    const usePreview = ev.target.querySelector('input[name="use_preview_image"]');
+    const remoteImage = !file && preview && preview.image_url && usePreview && usePreview.checked ? preview.image_url : null;
     const btn = ev.target.querySelector('button[type="submit"]');
     btn.disabled = true;
     run(async () => {
@@ -248,13 +281,15 @@ async function renderMine() {
           ? await api(`/wishes/${id}`, { method: "PATCH", body: d })
           : await api("/wishes", { method: "POST", body: d });
         editingId = null;
-        if (file) {
+        if (file || remoteImage) {
           try {
-            await apiUpload(`/wishes/${saved.id}/image`, file);
+            if (file) await apiUpload(`/wishes/${saved.id}/image`, file);
+            else await api(`/wishes/${saved.id}/image-from-url`, { method: "POST", body: { url: remoteImage } });
           } catch (e) {
             throw new Error("El deseo se guard\u00f3, pero la foto no: " + e.message);
           }
         }
+        preview = null;
       } finally {
         btn.disabled = false;
       }
@@ -492,7 +527,32 @@ async function renderProfile() {
         </div>
         <div class="meta" style="margin-top:8px">Se recorta cuadrada desde el centro. Hasta ${MAX_UPLOAD_MB} MB.</div>
       </div>
+    </div>
+
+    <h2>Datos y privacidad</h2>
+    <div class="card">
+      <form id="profileForm" class="grid">
+        <label class="full">Nombre para mostrar
+          <input name="display_name" required maxlength="100" value="${esc(me.display_name)}">
+        </label>
+        <label class="full check">
+          <input type="checkbox" name="list_public" ${me.list_public ? "checked" : ""}>
+          <span><b>Lista p\u00fablica.</b> Cualquiera con tu link la puede ver sin cuenta (para reservar s\u00ed necesita una).
+          Si la desactiv\u00e1s, solo la ven los usuarios registrados.</span>
+        </label>
+        <div class="full actions"><button type="submit">Guardar</button></div>
+      </form>
     </div>`;
+
+  document.getElementById("profileForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const body = {
+      display_name: f.display_name.value.trim(),
+      list_public: f.list_public.checked,
+    };
+    run(async () => { me = await api("/me", { method: "PATCH", body }); }, "Guardado");
+  });
 
   document.getElementById("avatarInput").addEventListener("change", (ev) => {
     const file = ev.target.files[0];
@@ -534,12 +594,173 @@ async function renderReservations() {
   bindReservationButtons();
 }
 
+// ---------- compartir ----------
+
+function shareUrl() {
+  return location.origin + "/l/" + encodeURIComponent(me.username);
+}
+
+function shareBox() {
+  if (!me.list_public) {
+    return `<div class="card share">
+      <div class="meta">Tu lista es privada: solo la ven usuarios registrados que te buscan por <b>@${esc(me.username)}</b>.
+      <a href="#/profile">Hacela p\u00fablica</a> para compartirla con un link.</div>
+    </div>`;
+  }
+  const url = shareUrl();
+  const text = "Mir\u00e1 mi lista de deseos: " + url;
+  return `<div class="card share">
+    <div class="share-row">
+      <div class="main">
+        <div class="title">Compart\u00ed tu lista</div>
+        <div class="share-url"><code>${esc(url)}</code></div>
+      </div>
+      <div class="actions">
+        <a class="button" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">WhatsApp</a>
+        <button class="secondary" type="button" id="copyLink">Copiar link</button>
+        ${navigator.share ? `<button class="secondary" type="button" id="nativeShare">Compartir...</button>` : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
+function bindShareBox() {
+  const copy = document.getElementById("copyLink");
+  if (copy) copy.addEventListener("click", async () => {
+    const url = shareUrl();
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("Link copiado");
+    } catch (e) {
+      window.prompt("Copi\u00e1 tu link:", url);
+    }
+  });
+  const share = document.getElementById("nativeShare");
+  if (share) share.addEventListener("click", () => {
+    navigator.share({ title: "Mi lista de deseos", text: "Mir\u00e1 mi lista de deseos", url: shareUrl() }).catch(() => {});
+  });
+}
+
+async function renderPublic(username) {
+  let data;
+  try {
+    data = await api(`/public/users/${encodeURIComponent(username)}`);
+  } catch (e) {
+    view.innerHTML = `
+      <div class="public-cta card">
+        <div><b>Regalos</b> \u00b7 listas de deseos para regalar algo \u00fatil</div>
+        <div class="actions"><a class="button" href="#/register">Crear mi lista</a></div>
+      </div>
+      <div class="empty">Esta lista no existe o es privada.</div>`;
+    return;
+  }
+  const u = data.user;
+  const n = data.wishes.length;
+  view.innerHTML = `
+    <div class="public-cta card">
+      <div><b>Regalos</b> \u00b7 cada uno arma su lista y los dem\u00e1s reservan, as\u00ed nadie repite.</div>
+      <div class="actions">
+        <a class="button" href="#/register" id="ctaRegister">Crear mi lista gratis</a>
+        <a href="#/login" id="ctaLogin">Entrar</a>
+      </div>
+    </div>
+    <div class="user-head">
+      ${avatarHtml(u, 72)}
+      <div>
+        <h1>${esc(u.display_name)}</h1>
+        <p class="sub">${n === 1 ? "1 deseo" : n + " deseos"} \u00b7 eleg\u00ed algo y reservalo para que nadie lo repita</p>
+      </div>
+    </div>
+    <div class="list">
+      ${n === 0 ? `<div class="empty">Todav\u00eda no carg\u00f3 deseos.</div>` : data.wishes.map(w => `
+        <div class="item">
+          ${wishThumb(w)}
+          <div class="main">
+            ${wishTitle(w)}
+            ${wishMeta(w)}
+            ${w.description ? `<div class="desc">${linkify(w.description)}</div>` : ""}
+          </div>
+          <div class="actions">
+            ${w.reserved
+              ? `<span class="badge">Ya lo reserv\u00f3 alguien</span>`
+              : `<button data-public-reserve="1">Reservar</button>`}
+          </div>
+        </div>`).join("")}
+    </div>`;
+
+  const remember = () => setPending(username);
+  view.querySelectorAll("button[data-public-reserve]").forEach(b => b.addEventListener("click", () => {
+    remember();
+    location.hash = "#/register";
+  }));
+  document.getElementById("ctaRegister").addEventListener("click", remember);
+  document.getElementById("ctaLogin").addEventListener("click", remember);
+}
+
+// ---------- autocompletar desde link ----------
+
+let preview = null;
+let previewSeq = 0;
+
+function bindLinkPreview(form) {
+  const urlInput = form.querySelector('input[name="url"]');
+  const box = document.getElementById("linkPreview");
+  let timer = null;
+
+  async function run() {
+    const url = urlInput.value.trim();
+    if (!/^https?:\/\/\S+\.\S+/.test(url)) return;
+    if (preview && preview.url === url) return;
+    const seq = ++previewSeq;
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="meta">Buscando datos del producto...</div>`;
+    try {
+      const p = await api("/link-preview", { method: "POST", body: { url } });
+      if (seq !== previewSeq) return;
+      preview = p;
+      const title = form.querySelector('input[name="title"]');
+      const price = form.querySelector('input[name="price_estimate"]');
+      if (p.title && !title.value.trim()) title.value = p.title;
+      if (p.price != null && !price.value && (!p.currency || p.currency.toUpperCase() === "ARS")) price.value = p.price;
+      const hasFile = form.querySelector('input[name="image"]').files.length > 0;
+      box.innerHTML = `
+        ${p.image_url ? `<img src="${esc(p.image_url)}" alt="" referrerpolicy="no-referrer">` : ""}
+        <div class="main">
+          <div class="title">${esc(p.title || "Sin t\u00edtulo")}</div>
+          <div class="meta">${esc(p.site || "")}${p.price != null ? " \u00b7 " + esc(p.currency || "") + " " + money(p.price).replace("$ ", "") : ""}</div>
+          ${p.image_url ? `<label class="check"><input type="checkbox" name="use_preview_image" ${hasFile ? "" : "checked"}> Usar esta foto</label>` : ""}
+        </div>`;
+    } catch (e) {
+      if (seq !== previewSeq) return;
+      preview = null;
+      box.innerHTML = `<div class="meta">No pudimos leer ese link (${esc(e.message)}). Complet\u00e1 los datos a mano.</div>`;
+    }
+  }
+
+  urlInput.addEventListener("paste", () => { clearTimeout(timer); timer = setTimeout(run, 50); });
+  urlInput.addEventListener("change", run);
+  urlInput.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 700); });
+}
+
 // ---------- router ----------
 
 async function route() {
   const hash = location.hash || "#/mine";
   const parts = hash.replace(/^#\//, "").split("/");
   const page = parts[0];
+
+  // Lista publica: /l/<usuario> (llega desde el link compartido)
+  if (page === "l" && parts[1]) {
+    const username = decodeURIComponent(parts[1]).toLowerCase();
+    if (token && !me) await loadMe();
+    if (me) {
+      location.replace("#/u/" + encodeURIComponent(username));
+      return;
+    }
+    document.getElementById("topbar").classList.add("hidden");
+    await renderPublic(username);
+    return;
+  }
 
   if (!token || !me) {
     if (token && !me) await loadMe();
