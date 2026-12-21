@@ -32,6 +32,12 @@ class UserOut(BaseModel):
     id: int
     username: str
     display_name: str
+    avatar_filename: Optional[str] = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def avatar_url(self) -> Optional[str]:
+        return build_image_url(self.avatar_filename)
 
 
 class UserSearchOut(UserOut):

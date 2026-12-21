@@ -15,6 +15,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/data/uploads"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "8")) * 1024 * 1024
 MAX_SIDE = 1200
+AVATAR_SIDE = 256
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "GIF"}
 FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]{22}\.webp$")
 
@@ -48,7 +49,8 @@ async def read_limited(upload: UploadFile) -> bytes:
     return data
 
 
-def process_image(data: bytes) -> bytes:
+def process_image(data: bytes, square: int | None = None) -> bytes:
+    """square=N: recorta al centro y deja NxN (avatares). Si no, achica a MAX_SIDE."""
     invalid = HTTPException(status.HTTP_400_BAD_REQUEST, "El archivo no es una imagen valida (JPG, PNG, WEBP o GIF)")
     try:
         probe = Image.open(io.BytesIO(data))
@@ -72,7 +74,10 @@ def process_image(data: bytes) -> bytes:
     else:
         img = img.convert("RGB")
 
-    img.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
+    if square:
+        img = ImageOps.fit(img, (square, square), Image.Resampling.LANCZOS)
+    else:
+        img.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
 
     out = io.BytesIO()
     img.save(out, "WEBP", quality=82, method=4)

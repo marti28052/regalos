@@ -96,7 +96,8 @@ docker run --rm -v regalos_uploads:/data -v "$PWD":/backup alpine tar czf /backu
 
 ## Fotos
 
-- Una foto por deseo. Se aceptan JPG, PNG, WEBP y GIF de hasta `MAX_UPLOAD_MB` (8 MB por defecto).
+- Una foto por deseo y un avatar por usuario (sin avatar se muestran las iniciales).
+- Fotos de deseos: Se aceptan JPG, PNG, WEBP y GIF de hasta `MAX_UPLOAD_MB` (8 MB por defecto).
 - El backend la rota segun EXIF, la achica a 1200 px como maximo y la guarda en WEBP.
   Al re-codificarla se descartan los metadatos EXIF (incluida la ubicacion GPS de las fotos del celular).
 - Se guardan en el volumen `uploads` con un nombre aleatorio. Se sirven sin token
@@ -118,6 +119,8 @@ python -m pytest -q tests        # usa SQLite
 | POST | /auth/register | Alta de usuario, devuelve token |
 | POST | /auth/login | Login, devuelve token |
 | GET | /me | Usuario actual |
+| POST | /me/avatar | Subir/reemplazar avatar (multipart, campo `file`, se recorta 256x256) |
+| DELETE | /me/avatar | Quitar avatar |
 | GET | /wishes/mine | Mi lista |
 | POST | /wishes | Agregar deseo |
 | PATCH | /wishes/{id} | Editar deseo |

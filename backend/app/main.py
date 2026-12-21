@@ -17,12 +17,23 @@ RESERVATION_DAYS = int(os.getenv("RESERVATION_DAYS", "7"))
 HOLDING = ("active", "gifted")  # estados de reserva que bloquean el deseo
 
 
+# Columnas agregadas despues de la primera version: (tabla, columna, tipo)
+NEW_COLUMNS = [
+    ("wishes", "image_filename", "VARCHAR(100)"),
+    ("users", "avatar_filename", "VARCHAR(100)"),
+]
+
+
 def ensure_columns() -> None:
     """Agrega columnas nuevas a tablas existentes (create_all no lo hace)."""
-    cols = {c["name"] for c in inspect(engine).get_columns("wishes")}
-    if "image_filename" not in cols:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE wishes ADD COLUMN image_filename VARCHAR(100)"))
+    insp = inspect(engine)
+    for table, column, coltype in NEW_COLUMNS:
+        if not insp.has_table(table):
+            continue
+        cols = {c["name"] for c in insp.get_columns(table)}
+        if column not in cols:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}"))
 
 
 @asynccontextmanager
@@ -139,6 +150,32 @@ def me(user: User = Depends(current_user)):
     return user
 
 
+@app.post("/me/avatar", response_model=schemas.UserOut)
+async def upload_avatar(
+    file: UploadFile = File(...),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    data = await images.read_limited(file)
+    content = images.process_image(data, square=images.AVATAR_SIDE)
+    new_name = images.save_image(content)
+    old_name = user.avatar_filename
+    user.avatar_filename = new_name
+    db.commit()
+    db.refresh(user)
+    images.delete_image(old_name)
+    return user
+
+
+@app.delete("/me/avatar", status_code=204)
+def delete_avatar(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    old_name = user.avatar_filename
+    user.avatar_filename = None
+    db.commit()
+    images.delete_image(old_name)
+    return Response(status_code=204)
+
+
 # ---------- mi lista ----------
 
 @app.get("/wishes/mine", response_model=list[schemas.WishOwnOut])
@@ -249,7 +286,10 @@ def search_users(q: str, user: User = Depends(current_user), db: Session = Depen
     ).all()
     followed = set(db.scalars(select(Follow.followed_id).where(Follow.follower_id == user.id)).all())
     return [
-        schemas.UserSearchOut(id=u.id, username=u.username, display_name=u.display_name, following=u.id in followed)
+        schemas.UserSearchOut(
+            id=u.id, username=u.username, display_name=u.display_name,
+            avatar_filename=u.avatar_filename, following=u.id in followed,
+        )
         for u in users
     ]
 

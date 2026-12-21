@@ -288,6 +288,18 @@ async function renderMine() {
   });
 }
 
+function avatarHtml(u, size) {
+  const s = size || 40;
+  if (u && u.avatar_url) {
+    return `<img class="avatar" src="${esc(u.avatar_url)}" alt="" style="width:${s}px;height:${s}px">`;
+  }
+  const name = String((u && (u.display_name || u.username)) || "?").trim();
+  const ini = name.split(/\s+/).slice(0, 2).map(p => p.charAt(0)).join("").toUpperCase();
+  let h = 0;
+  for (const c of String((u && u.username) || name)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `<span class="avatar initials" style="width:${s}px;height:${s}px;font-size:${Math.round(s * 0.4)}px;background:hsl(${h} 45% 45%)">${esc(ini)}</span>`;
+}
+
 // Escapa el texto y convierte las URLs en links cortos (dominio/...)
 function linkify(s) {
   return esc(s).replace(/https?:\/\/[^\s<]+/g, (m) => {
@@ -336,7 +348,8 @@ async function renderFollowing() {
     <h2>Siguiendo (${following.length})</h2>
     <div class="list">
       ${following.length === 0 ? `<div class="empty">Todav\u00eda no segu\u00eds a nadie.</div>` : following.map(u => `
-        <div class="item">
+        <div class="item person">
+          ${avatarHtml(u, 44)}
           <div class="main">
             <div class="title"><a href="#/u/${encodeURIComponent(u.username)}">${esc(u.display_name)}</a></div>
             <div class="meta">@${esc(u.username)}</div>
@@ -355,7 +368,8 @@ async function renderFollowing() {
       const users = await api("/users/search?q=" + encodeURIComponent(q));
       const box = document.getElementById("results");
       box.innerHTML = users.length === 0 ? `<div class="empty">Sin resultados.</div>` : users.map(u => `
-        <div class="item">
+        <div class="item person">
+          ${avatarHtml(u, 44)}
           <div class="main">
             <div class="title"><a href="#/u/${encodeURIComponent(u.username)}">${esc(u.display_name)}</a></div>
             <div class="meta">@${esc(u.username)}</div>
@@ -387,12 +401,17 @@ async function renderUser(username) {
   const isFollowing = following.some(u => u.id === user.id);
 
   view.innerHTML = `
-    <h1>${esc(user.display_name)}</h1>
-    <p class="sub">@${esc(user.username)} \u00b7
-      ${isFollowing
-        ? `<button class="link" id="toggleFollow">Dejar de seguir</button>`
-        : `<button class="link" id="toggleFollow">Seguir</button>`}
-    </p>
+    <div class="user-head">
+      ${avatarHtml(user, 64)}
+      <div>
+        <h1>${esc(user.display_name)}</h1>
+        <p class="sub">@${esc(user.username)} \u00b7
+          ${isFollowing
+            ? `<button class="link" id="toggleFollow">Dejar de seguir</button>`
+            : `<button class="link" id="toggleFollow">Seguir</button>`}
+        </p>
+      </div>
+    </div>
     <div class="list">
       ${wishes.length === 0 ? `<div class="empty">No tiene deseos cargados.</div>` : wishes.map(w => `
         <div class="item">
@@ -454,6 +473,40 @@ function bindReservationButtons() {
   });
 }
 
+async function renderProfile() {
+  me = await api("/me");
+  view.innerHTML = `
+    <h1>Mi perfil</h1>
+    <p class="sub">Tu foto se ve en tu lista y cuando otros te buscan.</p>
+    <div class="card profile">
+      ${avatarHtml(me, 112)}
+      <div class="main">
+        <div class="title">${esc(me.display_name)}</div>
+        <div class="meta">@${esc(me.username)}</div>
+        <div class="actions" style="margin-top:14px">
+          <label class="button">
+            ${me.avatar_url ? "Cambiar foto" : "Subir foto"}
+            <input type="file" id="avatarInput" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+          </label>
+          ${me.avatar_url ? `<button class="link" id="rmAvatar">Quitar foto</button>` : ""}
+        </div>
+        <div class="meta" style="margin-top:8px">Se recorta cuadrada desde el centro. Hasta ${MAX_UPLOAD_MB} MB.</div>
+      </div>
+    </div>`;
+
+  document.getElementById("avatarInput").addEventListener("change", (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    run(async () => { me = await apiUpload("/me/avatar", file); }, "Foto actualizada");
+  });
+  const rm = document.getElementById("rmAvatar");
+  if (rm) rm.addEventListener("click", () => {
+    if (confirm("\u00bfQuitar tu foto?")) {
+      run(async () => { await api("/me/avatar", { method: "DELETE" }); me = await api("/me"); }, "Foto quitada");
+    }
+  });
+}
+
 async function renderReservations() {
   const rows = await api("/reservations/mine");
   view.innerHTML = `
@@ -470,7 +523,7 @@ async function renderReservations() {
           ${wishThumb(w)}
           <div class="main">
             ${wishTitle(w)}
-            <div class="meta">Para <a href="#/u/${encodeURIComponent(r.owner.username)}">${esc(r.owner.display_name)}</a>
+            <div class="meta">Para ${avatarHtml(r.owner, 20)} <a href="#/u/${encodeURIComponent(r.owner.username)}">${esc(r.owner.display_name)}</a>
               ${w.price_estimate != null ? " \u00b7 " + money(w.price_estimate) : ""}</div>
             ${w.description ? `<div class="desc">${linkify(w.description)}</div>` : ""}
           </div>
@@ -499,6 +552,7 @@ async function route() {
 
   document.getElementById("topbar").classList.remove("hidden");
   document.getElementById("whoami").textContent = "@" + me.username;
+  document.getElementById("meAvatar").innerHTML = avatarHtml(me, 28);
   document.querySelectorAll("nav a").forEach(a => {
     const r = a.dataset.route;
     a.classList.toggle("active", r === page || (page === "u" && r === "following"));
@@ -507,6 +561,7 @@ async function route() {
   try {
     if (page === "following") await renderFollowing();
     else if (page === "reservations") await renderReservations();
+    else if (page === "profile") await renderProfile();
     else if (page === "u" && parts[1]) await renderUser(decodeURIComponent(parts[1]));
     else if (page === "login" || page === "register") location.hash = "#/mine";
     else await renderMine();
