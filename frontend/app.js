@@ -189,7 +189,15 @@ function renderAuth(mode) {
         </label>
         ${isLogin ? "" : `
         <label>Nombre para mostrar <input name="display_name" required></label>
-        <label>Email <input name="email" type="email" required autocomplete="email"></label>`}
+        <label>Email <input name="email" type="email" required autocomplete="email"></label>
+        <fieldset class="privacy-choice">
+          <legend>\u00bfQui\u00e9n puede ver tu lista?</legend>
+          <label class="check"><input type="radio" name="visibility" value="public" required>
+            <span><b>Cualquiera con tu link.</b> Ideal para mandarla por WhatsApp. Para reservar igual hace falta cuenta.</span></label>
+          <label class="check"><input type="radio" name="visibility" value="private" required>
+            <span><b>Solo usuarios registrados</b> que te busquen por tu usuario.</span></label>
+          <div class="meta">Lo pod\u00e9s cambiar cuando quieras en Mi perfil.</div>
+        </fieldset>`}
         <label>Contrase\u00f1a
           <input name="password" type="password" required minlength="${isLogin ? 1 : 8}"
                  autocomplete="${isLogin ? "current-password" : "new-password"}">
@@ -207,6 +215,10 @@ function renderAuth(mode) {
     ev.preventDefault();
     const data = formData(ev.target);
     if (data.username) data.username = data.username.toLowerCase();
+    if (!isLogin) {
+      data.list_public = data.visibility !== "private";
+      delete data.visibility;
+    }
     try {
       const res = await api(isLogin ? "/auth/login" : "/auth/register", { method: "POST", body: data });
       token = res.access_token;

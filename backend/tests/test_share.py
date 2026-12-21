@@ -110,3 +110,14 @@ def test_migration_adds_list_public():
     with engine.begin() as conn:
         assert conn.execute(text("SELECT list_public FROM users WHERE id = 1")).scalar() in (1, True)
         conn.execute(text("DROP TABLE users"))
+
+
+def test_register_private_list(client):
+    r = client.post("/auth/register", json={"username": "priv", "display_name": "Priv", "email": "p@example.com",
+                                            "password": "secreto123", "list_public": False})
+    h = {"Authorization": "Bearer " + r.json()["access_token"]}
+    assert client.get("/me", headers=h).json()["list_public"] is False
+    assert client.get("/public/users/priv").status_code == 404
+    # sin el campo: publica (compatibilidad)
+    h2 = register(client, "pub")
+    assert client.get("/me", headers=h2).json()["list_public"] is True

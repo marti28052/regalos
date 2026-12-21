@@ -140,6 +140,7 @@ def register(data: schemas.RegisterIn, db: Session = Depends(get_db)):
         display_name=data.display_name.strip(),
         email=data.email.lower(),
         password_hash=hash_password(data.password),
+        list_public=data.list_public,
     )
     db.add(user)
     try:

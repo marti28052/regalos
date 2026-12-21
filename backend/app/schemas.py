@@ -14,6 +14,8 @@ class RegisterIn(BaseModel):
     display_name: str = Field(min_length=1, max_length=100)
     email: str = Field(pattern=EMAIL_RE, max_length=255)
     password: str = Field(min_length=8, max_length=64)
+    # se pregunta al registrarse; se puede cambiar despues en Mi perfil
+    list_public: bool = True
 
 
 class LoginIn(BaseModel):
