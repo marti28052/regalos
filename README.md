@@ -17,10 +17,13 @@ Sistema web de listas de deseos para regalar algo util sin gran esfuerzo economi
 | Backend    | Python 3.12, FastAPI, SQLAlchemy 2, JWT, bcrypt |
 | Base       | PostgreSQL 16 |
 | Frontend   | HTML + JS sin build, servido por nginx (tambien hace de proxy a /api) |
-| Despliegue | Docker Compose (3 contenedores) |
+| Proxy      | nginx con TLS: Let's Encrypt, o autofirmado mientras no haya dominio |
+| Certbot    | Obtiene y renueva los certificados de Let's Encrypt |
+| Despliegue | Docker Compose (5 contenedores) |
 
 ```
-navegador --> frontend (nginx :80) --/api/--> backend (uvicorn :8000) --> db (postgres :5432)
+navegador --https--> proxy (nginx :443) --> frontend (nginx :80) --/api/--> backend (uvicorn :8000) --> db (postgres :5432)
+                                                                                    certbot (renovacion)
 ```
 
 ## Levantar con Docker
@@ -31,10 +34,49 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Abrir `http://<host>:8080` (o el puerto definido en `HTTP_PORT`).
+Abrir `https://<host>` (o `https://<host>:<HTTPS_PORT>` si no usas 443).
+Mientras no haya dominio el certificado es autofirmado y el navegador muestra una advertencia.
 
-- API docs (Swagger): `http://<host>:8080/api/docs`
-- Health: `http://<host>:8080/api/health`
+- API docs (Swagger): `https://<host>/api/docs`
+- Health: `https://<host>/api/health`
+
+Si los puertos 80/443 del host ya estan ocupados, cambiar `HTTP_PORT` y `HTTPS_PORT` en `.env`.
+
+## HTTPS con Let's Encrypt
+
+Cuando tengas el dominio:
+
+1. Crear el registro DNS `A` del dominio apuntando a la IP publica.
+2. Publicar el puerto 80 y 443 publicos hacia `HTTP_PORT` y `HTTPS_PORT` de este host
+   (NAT/VIP en el firewall). Let's Encrypt valida siempre por el puerto 80 publico.
+3. En `.env` completar `DOMAIN` y `LE_EMAIL`, y aplicar:
+
+   ```bash
+   docker compose up -d
+   ```
+
+4. Probar primero contra staging (no tiene limites de pedidos):
+
+   ```bash
+   ./scripts/obtener-certificado.sh --staging
+   ```
+
+5. Si salio bien, pedir el certificado real:
+
+   ```bash
+   ./scripts/obtener-certificado.sh --force
+   ```
+
+El script hace una prueba previa de que `http://DOMAIN/.well-known/acme-challenge/` llega
+a este servidor. Si el firewall no hace hairpin NAT esa prueba puede fallar desde adentro
+aunque funcione desde internet; en ese caso usar `SKIP_PRECHECK=1 ./scripts/obtener-certificado.sh ...`.
+
+La renovacion es automatica: el contenedor `certbot` corre `certbot renew` cada 12 h y el
+proxy recarga el certificado cada 6 h. Para forzar la recarga a mano:
+
+```bash
+docker compose exec proxy reload-certs
+```
 
 Comandos utiles:
 
@@ -87,6 +129,5 @@ Todas las rutas van bajo `/api` cuando se accede por nginx.
 
 - Migraciones con Alembic (hoy las tablas se crean al iniciar).
 - Recuperacion de clave por email.
-- HTTPS (poner un reverse proxy con certificado delante, o Traefik/Caddy).
 - Grupos (familia, amigos) y eventos (cumpleanios, Navidad) con fecha.
 - Notificar por email cuando una reserva esta por vencer.
