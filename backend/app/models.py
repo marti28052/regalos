@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, func, true
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -65,3 +65,45 @@ class Reservation(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     wish: Mapped[Wish] = relationship()
+
+
+# ---------- amigo invisible ----------
+
+class Group(Base):
+    __tablename__ = "gift_groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    budget_max: Mapped[Optional[float]] = mapped_column(Numeric(12, 2), nullable=True)
+    event_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    invite_code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    # open -> se puede sumar gente | drawn -> ya se sorteo
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    drawn_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    owner: Mapped[User] = relationship()
+
+
+class GroupMember(Base):
+    __tablename__ = "gift_group_members"
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("gift_groups.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Assignment(Base):
+    """Resultado del sorteo: giver le regala a receiver."""
+
+    __tablename__ = "gift_assignments"
+    __table_args__ = (
+        UniqueConstraint("group_id", "giver_id"),
+        UniqueConstraint("group_id", "receiver_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("gift_groups.id", ondelete="CASCADE"), index=True)
+    giver_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    receiver_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))

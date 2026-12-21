@@ -18,7 +18,7 @@ function esc(s) {
 
 function money(v) {
   if (v == null) return "";
-  return "$ " + Number(v).toLocaleString("es-AR", { maximumFractionDigits: 2 });
+  return "$\u00a0" + Number(v).toLocaleString("es-AR", { maximumFractionDigits: 2 });
 }
 
 function fdate(iso) {
@@ -136,8 +136,31 @@ function setPending(username) {
   } catch (e) { /* sin storage: se pierde el atajo, nada mas */ }
 }
 
+function getPendingJoin() {
+  try { return sessionStorage.getItem("regalos_pending_join"); } catch (e) { return null; }
+}
+function setPendingJoin(code) {
+  try {
+    if (code) sessionStorage.setItem("regalos_pending_join", code);
+    else sessionStorage.removeItem("regalos_pending_join");
+  } catch (e) { /* sin storage */ }
+}
+
 async function afterLogin() {
   await loadMe();
+  const join = getPendingJoin();
+  setPendingJoin(null);
+  if (join) {
+    try {
+      const g = await api(`/invites/${encodeURIComponent(join)}/join`, { method: "POST" });
+      toast("Te sumaste a " + g.name);
+      location.hash = "#/g/" + g.id;
+    } catch (e) {
+      toast(e.message, true);
+      location.hash = "#/groups";
+    }
+    return;
+  }
   const pending = getPending();
   setPending(null);
   if (pending && pending !== me.username) {
@@ -151,10 +174,13 @@ async function afterLogin() {
 function renderAuth(mode) {
   const isLogin = mode === "login";
   const pending = getPending();
+  const joining = getPendingJoin();
   view.innerHTML = `
     <div class="auth card">
       <h1>${isLogin ? "Entrar" : "Crear cuenta"}</h1>
-      <p class="sub" style="text-align:center">${pending
+      <p class="sub" style="text-align:center">${joining
+        ? "Entr\u00e1 o cre\u00e1 tu cuenta para sumarte al amigo invisible. Despu\u00e9s carg\u00e1 tu lista as\u00ed sab\u00e9n qu\u00e9 regalarte."
+        : pending
         ? `Para reservar en la lista de <b>@${esc(pending)}</b> necesit\u00e1s una cuenta. As\u00ed nadie m\u00e1s compra lo mismo.`
         : "Listas de deseos para regalar algo \u00fatil"}</p>
       <form id="authForm">
@@ -426,14 +452,18 @@ async function renderFollowing() {
     run(() => api(`/users/${encodeURIComponent(b.dataset.unfollow)}/follow`, { method: "DELETE" }), "Listo")));
 }
 
-async function renderUser(username) {
+async function renderUser(username, params) {
   if (username === me.username) { location.hash = "#/mine"; return; }
+  const maxRaw = params ? params.get("max") : null;
+  const max = maxRaw !== null && maxRaw !== "" && !isNaN(Number(maxRaw)) ? Number(maxRaw) : null;
   const [user, wishes, following] = await Promise.all([
     api(`/users/${encodeURIComponent(username)}`),
     api(`/users/${encodeURIComponent(username)}/wishes`),
     api("/following"),
   ]);
   const isFollowing = following.some(u => u.id === user.id);
+  const shown = max === null ? wishes : wishes.filter(w => w.price_estimate == null || Number(w.price_estimate) <= max);
+  const hidden = wishes.length - shown.length;
 
   view.innerHTML = `
     <div class="user-head">
@@ -447,8 +477,19 @@ async function renderUser(username) {
         </p>
       </div>
     </div>
+    ${wishes.length ? `
+    <form class="budget-filter" id="budgetForm">
+      <label>Mostrar hasta $
+        <input name="max" type="number" min="0" step="1" value="${max === null ? "" : max}" placeholder="sin tope">
+      </label>
+      <button type="submit" class="secondary">Filtrar</button>
+      ${max !== null ? `<button type="button" class="link" id="clearBudget">Ver todo</button>` : ""}
+      ${max !== null ? `<span class="meta">${shown.length} de ${wishes.length}${hidden ? ` \u00b7 ${hidden} m\u00e1s caro${hidden === 1 ? "" : "s"}` : ""}. Los que no tienen precio se muestran igual.</span>` : ""}
+    </form>` : ""}
     <div class="list">
-      ${wishes.length === 0 ? `<div class="empty">No tiene deseos cargados.</div>` : wishes.map(w => `
+      ${wishes.length === 0 ? `<div class="empty">No tiene deseos cargados.</div>`
+        : shown.length === 0 ? `<div class="empty">Nada por debajo de ${money(max)}. <a href="#/u/${encodeURIComponent(user.username)}">Ver todo</a></div>`
+        : shown.map(w => `
         <div class="item">
           ${wishThumb(w)}
           <div class="main">
@@ -462,6 +503,16 @@ async function renderUser(username) {
 
   document.getElementById("toggleFollow").addEventListener("click", () =>
     run(() => api(`/users/${encodeURIComponent(user.username)}/follow`, { method: isFollowing ? "DELETE" : "POST" })));
+
+  const base = "#/u/" + encodeURIComponent(user.username);
+  const bf = document.getElementById("budgetForm");
+  if (bf) bf.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const v = ev.target.max.value.trim();
+    location.replace(v === "" ? base : base + "?max=" + encodeURIComponent(v));
+  });
+  const cb = document.getElementById("clearBudget");
+  if (cb) cb.addEventListener("click", () => location.replace(base));
 
   bindReservationButtons();
 }
@@ -727,7 +778,7 @@ function bindLinkPreview(form) {
         ${p.image_url ? `<img src="${esc(p.image_url)}" alt="" referrerpolicy="no-referrer">` : ""}
         <div class="main">
           <div class="title">${esc(p.title || "Sin t\u00edtulo")}</div>
-          <div class="meta">${esc(p.site || "")}${p.price != null ? " \u00b7 " + esc(p.currency || "") + " " + money(p.price).replace("$ ", "") : ""}</div>
+          <div class="meta">${esc(p.site || "")}${p.price != null ? " \u00b7 " + esc(p.currency || "") + " " + money(p.price).replace("$\u00a0", "") : ""}</div>
           ${p.image_url ? `<label class="check"><input type="checkbox" name="use_preview_image" ${hasFile ? "" : "checked"}> Usar esta foto</label>` : ""}
         </div>`;
     } catch (e) {
@@ -742,12 +793,288 @@ function bindLinkPreview(form) {
   urlInput.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 700); });
 }
 
+// ---------- amigo invisible ----------
+
+function fday(d) {
+  if (!d) return "";
+  const [y, m, dd] = d.split("-");
+  return `${dd}/${m}/${y}`;
+}
+
+function groupMeta(g) {
+  const parts = [g.member_count === 1 ? "1 persona" : g.member_count + " personas"];
+  if (g.budget_max != null) parts.push("tope " + money(g.budget_max));
+  if (g.event_date) parts.push(fday(g.event_date));
+  return parts.join(" \u00b7 ");
+}
+
+function receiverLink(g) {
+  const u = g.my_receiver;
+  let href = "#/u/" + encodeURIComponent(u.username);
+  if (g.budget_max != null) href += "?max=" + encodeURIComponent(g.budget_max);
+  return href;
+}
+
+function inviteUrl(code) {
+  return location.origin + "/i/" + encodeURIComponent(code);
+}
+
+async function renderGroups() {
+  const groups = await api("/groups");
+  view.innerHTML = `
+    <h1>Amigo invisible</h1>
+    <p class="sub">Arm\u00e1 un grupo, mand\u00e1 el link y sorte\u00e1. Cada uno ve solo a qui\u00e9n le toc\u00f3, y su lista con el tope de precio.</p>
+
+    <div class="card">
+      <form id="groupForm" class="grid">
+        <label class="full">Nombre del grupo
+          <input name="name" required maxlength="100" placeholder="ej: Familia Navidad 2026">
+        </label>
+        <label>Tope de precio (opcional)
+          <input name="budget_max" type="number" min="0" step="1" placeholder="ej: 20000">
+        </label>
+        <label>Fecha del intercambio (opcional)
+          <input name="event_date" type="date">
+        </label>
+        <div class="full actions"><button type="submit">Crear grupo</button></div>
+      </form>
+    </div>
+
+    <h2>Mis grupos</h2>
+    <div class="list">
+      ${groups.length === 0 ? `<div class="empty">Todav\u00eda no est\u00e1s en ning\u00fan grupo. Cre\u00e1 uno o pedile el link a quien lo organiza.</div>`
+        : groups.map(g => `
+        <a class="item group-item" href="#/g/${g.id}">
+          <div class="main">
+            <div class="title">${esc(g.name)} ${g.is_owner ? `<span class="badge">Organiz\u00e1s vos</span>` : ""}</div>
+            <div class="meta">${groupMeta(g)}</div>
+          </div>
+          <div class="actions">
+            ${g.status === "drawn" && g.my_receiver
+              ? `<span class="meta">Te toc\u00f3</span> ${avatarHtml(g.my_receiver, 28)} <b>${esc(g.my_receiver.display_name)}</b>`
+              : `<span class="badge warn">Falta sortear</span>`}
+          </div>
+        </a>`).join("")}
+    </div>`;
+
+  document.getElementById("groupForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const body = {
+      name: f.name.value.trim(),
+      budget_max: f.budget_max.value === "" ? null : Number(f.budget_max.value),
+      event_date: f.event_date.value || null,
+    };
+    try {
+      const g = await api("/groups", { method: "POST", body });
+      toast("Grupo creado. Ahora mand\u00e1 el link de invitaci\u00f3n.");
+      location.hash = "#/g/" + g.id;
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+}
+
+async function renderGroup(id) {
+  const g = await api(`/groups/${id}`);
+  const open = g.status === "open";
+  const canDraw = g.member_count >= 3;
+  const url = inviteUrl(g.invite_code);
+  const waText = `Sumate al amigo invisible "${g.name}": ${url}`;
+
+  view.innerHTML = `
+    <p class="sub" style="margin-bottom:6px"><a href="#/groups">\u2190 Mis grupos</a></p>
+    <h1>${esc(g.name)}</h1>
+    <p class="sub">Organiza ${esc(g.owner.display_name)} \u00b7 ${groupMeta(g)}</p>
+
+    ${!open && g.my_receiver ? `
+    <div class="card result">
+      <div class="meta">Te toc\u00f3 regalarle a</div>
+      <div class="result-person">
+        ${avatarHtml(g.my_receiver, 72)}
+        <div>
+          <div class="result-name">${esc(g.my_receiver.display_name)}</div>
+          <div class="meta">@${esc(g.my_receiver.username)}${g.budget_max != null ? " \u00b7 tope " + money(g.budget_max) : ""}</div>
+        </div>
+      </div>
+      <div class="actions"><a class="button" href="${receiverLink(g)}">Ver su lista${g.budget_max != null ? " hasta " + money(g.budget_max) : ""}</a></div>
+      <div class="meta">Es secreto: nadie m\u00e1s ve a qui\u00e9n le toc\u00f3 a cada uno, ni siquiera quien organiza.</div>
+    </div>` : ""}
+
+    ${open ? `
+    <div class="card">
+      <div class="title">Invit\u00e1 al grupo</div>
+      <div class="share-url"><code>${esc(url)}</code></div>
+      <div class="actions" style="margin-top:10px">
+        <a class="button" href="https://wa.me/?text=${encodeURIComponent(waText)}" target="_blank" rel="noopener">Mandar por WhatsApp</a>
+        <button class="secondary" type="button" id="copyInvite">Copiar link</button>
+        ${g.is_owner ? `<button class="link" type="button" id="newInvite">Generar otro link</button>` : ""}
+      </div>
+      <div class="meta" style="margin-top:8px">
+        ${g.is_owner
+          ? (canDraw ? "Cuando est\u00e9n todos, sorte\u00e1." : `Hacen falta al menos 3 personas para sortear (van ${g.member_count}).`)
+          : "Cuando est\u00e9n todos, quien organiza hace el sorteo y te aparece ac\u00e1 a qui\u00e9n le regal\u00e1s."}
+        Mientras tanto, carg\u00e1 <a href="#/mine">tu lista de deseos</a> as\u00ed saben qu\u00e9 regalarte.
+      </div>
+      ${g.is_owner ? `<div class="actions" style="margin-top:12px"><button id="drawBtn" ${canDraw ? "" : "disabled"}>Sortear</button></div>` : ""}
+    </div>` : ""}
+
+    <h2>Participantes (${g.member_count})</h2>
+    <div class="list">
+      ${g.members.map(m => `
+        <div class="item person">
+          ${avatarHtml(m, 40)}
+          <div class="main">
+            <div class="title">${m.id === me.id ? "Vos" : `<a href="#/u/${encodeURIComponent(m.username)}">${esc(m.display_name)}</a>`}
+              ${m.id === g.owner.id ? `<span class="badge">Organiza</span>` : ""}</div>
+            <div class="meta">@${esc(m.username)}</div>
+          </div>
+          <div class="actions">
+            ${open && g.is_owner && m.id !== me.id ? `<button class="link" data-remove="${m.id}" data-name="${esc(m.display_name)}">Quitar</button>` : ""}
+          </div>
+        </div>`).join("")}
+    </div>
+
+    ${g.is_owner ? `
+    <h2>Organizar</h2>
+    <div class="card">
+      <form id="editGroup" class="grid">
+        <label class="full">Nombre <input name="name" required maxlength="100" value="${esc(g.name)}"></label>
+        <label>Tope de precio <input name="budget_max" type="number" min="0" step="1" value="${g.budget_max == null ? "" : g.budget_max}" placeholder="sin tope"></label>
+        <label>Fecha <input name="event_date" type="date" value="${g.event_date || ""}"></label>
+        <div class="full actions">
+          <button type="submit" class="secondary">Guardar cambios</button>
+          ${!open ? `<button type="button" class="secondary" id="resetDraw">Rehacer sorteo</button>` : ""}
+          <button type="button" class="link" id="deleteGroup">Borrar grupo</button>
+        </div>
+      </form>
+    </div>` : (open ? `<p class="sub" style="margin-top:20px"><button class="link" id="leaveGroup">Salir del grupo</button></p>` : "")}`;
+
+  const on = (sel, fn) => { const el = document.getElementById(sel); if (el) el.addEventListener("click", fn); };
+
+  on("copyInvite", async () => {
+    try { await navigator.clipboard.writeText(url); toast("Link copiado"); }
+    catch (e) { window.prompt("Copi\u00e1 el link:", url); }
+  });
+  on("newInvite", () => {
+    if (confirm("\u00bfGenerar otro link? El anterior deja de funcionar.")) {
+      run(() => api(`/groups/${id}/new-invite`, { method: "POST" }), "Nuevo link generado");
+    }
+  });
+  on("drawBtn", () => {
+    if (confirm(`\u00bfSortear ahora? Despu\u00e9s nadie m\u00e1s se puede sumar (salvo que rehagas el sorteo).`)) {
+      run(() => api(`/groups/${id}/draw`, { method: "POST" }), "\u00a1Sorteo hecho! Cada uno ya ve a qui\u00e9n le toc\u00f3.");
+    }
+  });
+  on("resetDraw", () => {
+    if (confirm("\u00bfRehacer el sorteo? Se borra el resultado actual para todos y vas a tener que sortear de nuevo. Avis\u00e1 al grupo.")) {
+      run(() => api(`/groups/${id}/reset`, { method: "POST" }), "Sorteo deshecho. Pod\u00e9s sumar gente y volver a sortear.");
+    }
+  });
+  on("deleteGroup", () => {
+    if (confirm("\u00bfBorrar el grupo? Se pierde para todos.")) {
+      api(`/groups/${id}`, { method: "DELETE" })
+        .then(() => { toast("Grupo borrado"); location.hash = "#/groups"; })
+        .catch(e => toast(e.message, true));
+    }
+  });
+  on("leaveGroup", () => {
+    if (confirm("\u00bfSalir del grupo?")) {
+      api(`/groups/${id}/members/${me.id}`, { method: "DELETE" })
+        .then(() => { toast("Saliste del grupo"); location.hash = "#/groups"; })
+        .catch(e => toast(e.message, true));
+    }
+  });
+  view.querySelectorAll("button[data-remove]").forEach(b => b.addEventListener("click", () => {
+    if (confirm(`\u00bfQuitar a ${b.dataset.name} del grupo?`)) {
+      run(() => api(`/groups/${id}/members/${b.dataset.remove}`, { method: "DELETE" }), "Listo");
+    }
+  }));
+  const ef = document.getElementById("editGroup");
+  if (ef) ef.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    run(() => api(`/groups/${id}`, { method: "PATCH", body: {
+      name: f.name.value.trim(),
+      budget_max: f.budget_max.value === "" ? null : Number(f.budget_max.value),
+      event_date: f.event_date.value || null,
+    } }), "Guardado");
+  });
+}
+
+async function renderInvite(code) {
+  let info;
+  try {
+    info = await api(`/invites/${encodeURIComponent(code)}`);
+  } catch (e) {
+    view.innerHTML = `<div class="empty">Esta invitaci\u00f3n no existe o ya no es v\u00e1lida. Pedile el link nuevo a quien organiza.</div>`;
+    return;
+  }
+  const details = [];
+  if (info.budget_max != null) details.push("Tope: <b>" + money(info.budget_max) + "</b>");
+  if (info.event_date) details.push("Fecha: <b>" + fday(info.event_date) + "</b>");
+  details.push(info.member_count === 1 ? "1 persona anotada" : info.member_count + " personas anotadas");
+  const drawn = info.status !== "open";
+
+  view.innerHTML = `
+    <div class="auth card invite">
+      <div class="meta">Amigo invisible</div>
+      <h1>${esc(info.name)}</h1>
+      <div class="result-person" style="justify-content:center">
+        ${avatarHtml(info.owner, 40)} <span>Organiza <b>${esc(info.owner.display_name)}</b></span>
+      </div>
+      <p class="sub" style="text-align:center">${details.join(" \u00b7 ")}</p>
+      ${drawn
+        ? `<div class="empty">Este grupo ya se sorte\u00f3. Si te quer\u00e9s sumar, pedile a quien organiza que rehaga el sorteo.</div>`
+        : me
+          ? `<button id="joinBtn" style="width:100%">Sumarme</button>`
+          : `<a class="button" href="#/register" id="joinRegister" style="display:block;text-align:center">Crear cuenta y sumarme</a>
+             <div class="switch">\u00bfYa ten\u00e9s cuenta? <a href="#/login" id="joinLogin">Entr\u00e1</a></div>`}
+      <p class="meta" style="text-align:center;margin-top:14px">Cuando se sortee, vas a ver a qui\u00e9n le regal\u00e1s y su lista de deseos.</p>
+    </div>`;
+
+  const jb = document.getElementById("joinBtn");
+  if (jb) jb.addEventListener("click", async () => {
+    try {
+      const g = await api(`/invites/${encodeURIComponent(code)}/join`, { method: "POST" });
+      toast("Te sumaste a " + g.name);
+      location.hash = "#/g/" + g.id;
+    } catch (e) { toast(e.message, true); }
+  });
+  ["joinRegister", "joinLogin"].forEach(idn => {
+    const el = document.getElementById(idn);
+    if (el) el.addEventListener("click", () => setPendingJoin(code));
+  });
+}
+
+function updateTopbar(page) {
+  document.getElementById("topbar").classList.remove("hidden");
+  document.getElementById("whoami").textContent = "@" + me.username;
+  document.getElementById("meAvatar").innerHTML = avatarHtml(me, 28);
+  document.querySelectorAll("nav a").forEach(a => {
+    const r = a.dataset.route;
+    a.classList.toggle("active", r === page || (page === "u" && r === "following")
+      || ((page === "g" || page === "i") && r === "groups"));
+  });
+}
+
 // ---------- router ----------
 
 async function route() {
   const hash = location.hash || "#/mine";
-  const parts = hash.replace(/^#\//, "").split("/");
+  const [path, query] = hash.replace(/^#\//, "").split("?");
+  const parts = path.split("/");
   const page = parts[0];
+  const params = new URLSearchParams(query || "");
+
+  // Invitacion al amigo invisible: /i/<codigo>
+  if (page === "i" && parts[1]) {
+    if (token && !me) await loadMe();
+    document.getElementById("topbar").classList.toggle("hidden", !me);
+    if (me) updateTopbar(page);
+    await renderInvite(decodeURIComponent(parts[1]));
+    return;
+  }
 
   // Lista publica: /l/<usuario> (llega desde el link compartido)
   if (page === "l" && parts[1]) {
@@ -771,19 +1098,15 @@ async function route() {
     }
   }
 
-  document.getElementById("topbar").classList.remove("hidden");
-  document.getElementById("whoami").textContent = "@" + me.username;
-  document.getElementById("meAvatar").innerHTML = avatarHtml(me, 28);
-  document.querySelectorAll("nav a").forEach(a => {
-    const r = a.dataset.route;
-    a.classList.toggle("active", r === page || (page === "u" && r === "following"));
-  });
+  updateTopbar(page);
 
   try {
     if (page === "following") await renderFollowing();
     else if (page === "reservations") await renderReservations();
     else if (page === "profile") await renderProfile();
-    else if (page === "u" && parts[1]) await renderUser(decodeURIComponent(parts[1]));
+    else if (page === "u" && parts[1]) await renderUser(decodeURIComponent(parts[1]), params);
+    else if (page === "groups") await renderGroups();
+    else if (page === "g" && parts[1]) await renderGroup(Number(parts[1]));
     else if (page === "login" || page === "register") location.hash = "#/mine";
     else await renderMine();
   } catch (e) {

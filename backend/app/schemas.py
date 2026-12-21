@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
@@ -131,3 +131,45 @@ class LinkPreviewOut(BaseModel):
     price: Optional[float] = None
     currency: Optional[str] = None
     site: Optional[str] = None
+
+
+# ---------- amigo invisible ----------
+
+class GroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    budget_max: Optional[float] = Field(default=None, ge=0)
+    event_date: Optional[date] = None
+
+
+class GroupUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    budget_max: Optional[float] = Field(default=None, ge=0)
+    event_date: Optional[date] = None
+
+
+class GroupSummaryOut(BaseModel):
+    id: int
+    name: str
+    budget_max: Optional[float]
+    event_date: Optional[date]
+    status: Literal["open", "drawn"]
+    member_count: int
+    is_owner: bool
+    my_receiver: Optional[UserOut] = None
+
+
+class GroupDetailOut(GroupSummaryOut):
+    owner: UserOut
+    members: list[UserOut]
+    invite_code: str
+    created_at: datetime
+    drawn_at: Optional[datetime]
+
+
+class InviteOut(BaseModel):
+    name: str
+    owner: UserOut
+    member_count: int
+    budget_max: Optional[float]
+    event_date: Optional[date]
+    status: Literal["open", "drawn"]

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse
-from sqlalchemy import inspect, or_, select, text
+from sqlalchemy import func, inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -54,6 +54,11 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Regalos API", lifespan=lifespan)
+
+
+from .groups import router as groups_router  # noqa: E402
+
+app.include_router(groups_router)
 
 
 # ---------- helpers ----------
@@ -603,5 +608,36 @@ def share_page(username: str, request: Request, db: Session = Depends(get_db)):
     page = SHARE_TEMPLATE.format(
         title=html.escape(title), desc=html.escape(desc), url=html.escape(f"{base}/l/{user.username}"),
         image_tags=image_tags, card="summary_large_image", spa=html.escape(spa), spa_js=f'"{spa}"',
+    )
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/share-invite/{code}", response_class=HTMLResponse)
+def share_invite(code: str, request: Request, db: Session = Depends(get_db)):
+    """Vista previa del link de invitacion al amigo invisible (nginx lo sirve en /i/<codigo>)."""
+    from .groups import CODE_RE
+    from .models import Group, GroupMember
+
+    base = base_url(request)
+    group = db.scalar(select(Group).where(Group.invite_code == code)) if CODE_RE.match(code) else None
+    if group is None:
+        page = SHARE_TEMPLATE.format(
+            title="Regalos", desc="Invitaci\u00f3n no v\u00e1lida.", url=html.escape(base + "/"),
+            image_tags="", card="summary", spa="/", spa_js='"/"',
+        )
+        return HTMLResponse(page, status_code=404)
+    count = db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group.id)) or 0
+    parts = [f"Organiza {group.owner.display_name.strip()}"]
+    if group.budget_max is not None:
+        parts.append(f"tope ${int(group.budget_max):,}".replace(",", "."))
+    if group.event_date:
+        parts.append(group.event_date.strftime("%d/%m"))
+    parts.append("1 persona anotada" if count == 1 else f"{count} personas anotadas")
+    title = f"Amigo invisible: {group.name}"
+    desc = " \u00b7 ".join(parts) + ". Sumate y arm\u00e1 tu lista de deseos."
+    spa = f"/#/i/{group.invite_code}"
+    page = SHARE_TEMPLATE.format(
+        title=html.escape(title), desc=html.escape(desc), url=html.escape(f"{base}/i/{group.invite_code}"),
+        image_tags="", card="summary", spa=html.escape(spa), spa_js=f'"{spa}"',
     )
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})

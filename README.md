@@ -13,6 +13,9 @@ Sistema web de listas de deseos para regalar algo util sin gran esfuerzo economi
   con vista previa (foto, nombre y cantidad de deseos). Para reservar hay que crear cuenta, y al
   registrarse se sigue automaticamente a esa persona. Se puede hacer privada desde "Mi perfil".
 - Al cargar un deseo se puede pegar el link del producto y se completan solos titulo, precio y foto.
+- Amigo invisible: grupos con tope de precio y fecha, invitacion por link (`/i/<codigo>`), sorteo
+  secreto y acceso directo a la lista de quien te toco, filtrada por el tope.
+- Filtro por presupuesto al mirar la lista de otra persona.
 
 ## Stack
 
@@ -174,6 +177,28 @@ llegar a la red interna (SSRF):
 - limites: 8 s, 2 MB de HTML, 8 MB de imagen, 30 pedidos por minuto por usuario
 
 Algunas tiendas bloquean pedidos automaticos; en ese caso la web avisa y se completa a mano.
+
+## Amigo invisible
+
+- Cualquiera crea un grupo (nombre, tope y fecha opcionales) y comparte el link de invitacion.
+  Quien no tiene cuenta se registra desde el link y queda adentro del grupo.
+- El organizador sortea cuando hay 3 personas o mas. El sorteo arma un solo ciclo al azar
+  (A->B->C->...->A): nadie se saca a si mismo y no hay parejas cruzadas.
+- Cada miembro ve solo a quien le toco. La API no devuelve el resultado de otros, ni al organizador.
+- Despues del sorteo no se puede entrar ni salir. El organizador puede rehacer el sorteo
+  (se borra el resultado para todos), quitar gente, generar otro link o borrar el grupo.
+
+| Metodo | Ruta | Descripcion |
+|--------|------|-------------|
+| GET/POST | /groups | Mis grupos / crear grupo |
+| GET/PATCH/DELETE | /groups/{id} | Ver, editar (organizador), borrar (organizador) |
+| POST | /groups/{id}/draw | Sortear (organizador) |
+| POST | /groups/{id}/reset | Rehacer sorteo (organizador) |
+| POST | /groups/{id}/new-invite | Nuevo link de invitacion (organizador) |
+| DELETE | /groups/{id}/members/{user_id} | Salir del grupo o quitar a alguien |
+| GET | /invites/{codigo} | Datos publicos de la invitacion |
+| POST | /invites/{codigo}/join | Sumarse |
+| GET | /share-invite/{codigo} | Vista previa para WhatsApp (nginx: /i/{codigo}) |
 
 ## Pendientes / ideas
 

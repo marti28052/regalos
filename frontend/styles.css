@@ -242,6 +242,23 @@ label.check input { margin-top: 3px; }
 }
 .public-cta .actions { align-items: center; }
 
+.budget-filter { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 0 0 14px; }
+.budget-filter label { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: .95rem; }
+.budget-filter input { width: 130px; }
+
+a.group-item { color: inherit; }
+a.group-item:hover { text-decoration: none; border-color: var(--accent); }
+.group-item .actions { align-items: center; gap: 8px; }
+
+.result { border-color: #fed7aa; background: #fff7ed; display: flex; flex-direction: column; gap: 12px; margin-bottom: 8px; }
+.result-person { display: flex; gap: 14px; align-items: center; }
+.result-name { font-size: 1.4rem; font-weight: 700; }
+.card .title { font-weight: 600; margin-bottom: 4px; }
+
+.invite h1 { text-align: center; margin: 4px 0 12px; }
+.invite > .meta:first-child { text-align: center; text-transform: uppercase; letter-spacing: .08em; font-size: .75rem; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+
 @media (max-width: 640px) {
   header { flex-wrap: wrap; gap: 8px 16px; padding: 10px 14px; }
   nav { order: 3; flex-basis: 100%; }
@@ -250,6 +267,8 @@ label.check input { margin-top: 3px; }
   .thumb { width: 100%; height: 180px; flex-basis: auto; }
   .empty-thumb { display: none; }
   .item.person { flex-direction: row; flex-wrap: wrap; }
+  nav { flex-wrap: wrap; gap: 2px 16px; }
+  nav a { white-space: nowrap; }
   .profile { flex-direction: column; text-align: center; }
   .profile .actions { justify-content: center; }
 }
