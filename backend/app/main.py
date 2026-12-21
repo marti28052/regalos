@@ -1,0 +1,324 @@
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+
+from fastapi import Depends, FastAPI, HTTPException, Response, status
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from . import schemas
+from .auth import create_token, current_user, hash_password, verify_password
+from .db import Base, engine, get_db
+from .models import Follow, Reservation, User, Wish
+
+RESERVATION_DAYS = int(os.getenv("RESERVATION_DAYS", "7"))
+HOLDING = ("active", "gifted")  # estados de reserva que bloquean el deseo
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # MVP: crea las tablas si no existen. Para cambios de esquema, pasar a Alembic.
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
+app = FastAPI(title="Regalos API", lifespan=lifespan)
+
+
+# ---------- helpers ----------
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def as_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def holding_reservations(db: Session, wish_ids: list[int]) -> dict[int, Reservation]:
+    """Reservas vigentes por deseo. Marca como expired las vencidas."""
+    if not wish_ids:
+        return {}
+    rows = db.scalars(
+        select(Reservation).where(Reservation.wish_id.in_(wish_ids), Reservation.status.in_(HOLDING))
+    ).all()
+    result: dict[int, Reservation] = {}
+    changed = False
+    for r in rows:
+        if r.status == "active" and as_utc(r.expires_at) <= now_utc():
+            r.status = "expired"
+            changed = True
+            continue
+        result[r.wish_id] = r
+    if changed:
+        db.commit()
+    return result
+
+
+def get_user_by_username(db: Session, username: str) -> User:
+    user = db.scalar(select(User).where(User.username == username.lower()))
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario no encontrado")
+    return user
+
+
+def get_own_wish(db: Session, wish_id: int, user: User) -> Wish:
+    wish = db.get(Wish, wish_id)
+    if wish is None or wish.owner_id != user.id or wish.status != "active":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Deseo no encontrado")
+    return wish
+
+
+def get_others_wish(db: Session, wish_id: int, user: User, lock: bool = False) -> Wish:
+    stmt = select(Wish).where(Wish.id == wish_id)
+    if lock:
+        stmt = stmt.with_for_update()
+    wish = db.scalar(stmt)
+    if wish is None or wish.status != "active":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Deseo no encontrado")
+    if wish.owner_id == user.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No podes reservar tus propios deseos")
+    return wish
+
+
+def my_reservation(db: Session, wish_id: int, user: User) -> Reservation:
+    res = holding_reservations(db, [wish_id]).get(wish_id)
+    if res is None or res.reserver_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No tenes una reserva vigente sobre este deseo")
+    return res
+
+
+# ---------- health ----------
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+# ---------- auth ----------
+
+@app.post("/auth/register", response_model=schemas.TokenOut, status_code=201)
+def register(data: schemas.RegisterIn, db: Session = Depends(get_db)):
+    user = User(
+        username=data.username.lower(),
+        display_name=data.display_name.strip(),
+        email=data.email.lower(),
+        password_hash=hash_password(data.password),
+    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "El usuario o email ya existe")
+    return schemas.TokenOut(access_token=create_token(user.id))
+
+
+@app.post("/auth/login", response_model=schemas.TokenOut)
+def login(data: schemas.LoginIn, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.username == data.username.lower()))
+    if user is None or not verify_password(data.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario o clave incorrectos")
+    return schemas.TokenOut(access_token=create_token(user.id))
+
+
+@app.get("/me", response_model=schemas.UserOut)
+def me(user: User = Depends(current_user)):
+    return user
+
+
+# ---------- mi lista ----------
+
+@app.get("/wishes/mine", response_model=list[schemas.WishOwnOut])
+def my_wishes(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return db.scalars(
+        select(Wish)
+        .where(Wish.owner_id == user.id, Wish.status == "active")
+        .order_by(Wish.priority, Wish.created_at.desc())
+    ).all()
+
+
+@app.post("/wishes", response_model=schemas.WishOwnOut, status_code=201)
+def create_wish(data: schemas.WishIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    wish = Wish(owner_id=user.id, **data.model_dump())
+    db.add(wish)
+    db.commit()
+    db.refresh(wish)
+    return wish
+
+
+@app.patch("/wishes/{wish_id}", response_model=schemas.WishOwnOut)
+def update_wish(
+    wish_id: int, data: schemas.WishUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    wish = get_own_wish(db, wish_id, user)
+    for key, value in data.model_dump(exclude_unset=True).items():
+        setattr(wish, key, value)
+    db.commit()
+    db.refresh(wish)
+    return wish
+
+
+@app.delete("/wishes/{wish_id}", status_code=204)
+def delete_wish(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    wish = get_own_wish(db, wish_id, user)
+    db.delete(wish)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/wishes/{wish_id}/received", status_code=204)
+def mark_received(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """El que recibe lo saca de su lista (queda en historial)."""
+    wish = get_own_wish(db, wish_id, user)
+    wish.status = "received"
+    wish.received_at = now_utc()
+    db.commit()
+    return Response(status_code=204)
+
+
+# ---------- usuarios y seguimiento ----------
+
+@app.get("/users/search", response_model=list[schemas.UserSearchOut])
+def search_users(q: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    q = q.strip().lower()
+    if len(q) < 2:
+        return []
+    like = f"%{q}%"
+    users = db.scalars(
+        select(User)
+        .where(User.id != user.id, or_(User.username.ilike(like), User.display_name.ilike(like)))
+        .order_by(User.username)
+        .limit(20)
+    ).all()
+    followed = set(db.scalars(select(Follow.followed_id).where(Follow.follower_id == user.id)).all())
+    return [
+        schemas.UserSearchOut(id=u.id, username=u.username, display_name=u.display_name, following=u.id in followed)
+        for u in users
+    ]
+
+
+@app.get("/following", response_model=list[schemas.UserOut])
+def following(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return db.scalars(
+        select(User)
+        .join(Follow, Follow.followed_id == User.id)
+        .where(Follow.follower_id == user.id)
+        .order_by(User.display_name)
+    ).all()
+
+
+@app.post("/users/{username}/follow", status_code=204)
+def follow(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    target = get_user_by_username(db, username)
+    if target.id == user.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No podes seguirte a vos mismo")
+    if db.get(Follow, (user.id, target.id)) is None:
+        db.add(Follow(follower_id=user.id, followed_id=target.id))
+        db.commit()
+    return Response(status_code=204)
+
+
+@app.delete("/users/{username}/follow", status_code=204)
+def unfollow(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    target = get_user_by_username(db, username)
+    f = db.get(Follow, (user.id, target.id))
+    if f is not None:
+        db.delete(f)
+        db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/users/{username}", response_model=schemas.UserOut)
+def get_user(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return get_user_by_username(db, username)
+
+
+@app.get("/users/{username}/wishes", response_model=list[schemas.WishPublicOut])
+def user_wishes(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    target = get_user_by_username(db, username)
+    if target.id == user.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Para tu lista usa /wishes/mine")
+    wishes = db.scalars(
+        select(Wish)
+        .where(Wish.owner_id == target.id, Wish.status == "active")
+        .order_by(Wish.priority, Wish.created_at.desc())
+    ).all()
+    reservations = holding_reservations(db, [w.id for w in wishes])
+    out = []
+    for w in wishes:
+        r = reservations.get(w.id)
+        if r is None:
+            availability, until = "available", None
+        elif r.reserver_id == user.id:
+            availability = "gifted_by_me" if r.status == "gifted" else "reserved_by_me"
+            until = r.expires_at if r.status == "active" else None
+        else:
+            availability, until = "reserved", None
+        out.append(schemas.WishPublicOut(
+            id=w.id, title=w.title, description=w.description, url=w.url,
+            price_estimate=w.price_estimate, priority=w.priority, created_at=w.created_at,
+            availability=availability, reserved_until=until,
+        ))
+    return out
+
+
+# ---------- reservas ----------
+
+@app.post("/wishes/{wish_id}/reserve", response_model=schemas.MyReservationOut, status_code=201)
+def reserve(
+    wish_id: int,
+    data: schemas.ReserveIn | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    wish = get_others_wish(db, wish_id, user, lock=True)
+    if holding_reservations(db, [wish.id]).get(wish.id) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Ese deseo ya esta reservado")
+    days = (data.days if data and data.days else RESERVATION_DAYS)
+    res = Reservation(wish_id=wish.id, reserver_id=user.id, status="active",
+                      expires_at=now_utc() + timedelta(days=days))
+    db.add(res)
+    db.commit()
+    db.refresh(res)
+    return schemas.MyReservationOut(
+        reservation_id=res.id, status="active", expires_at=res.expires_at,
+        wish=wish, owner=wish.owner,
+    )
+
+
+@app.delete("/wishes/{wish_id}/reserve", status_code=204)
+def release(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    res = my_reservation(db, wish_id, user)
+    res.status = "released"
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/wishes/{wish_id}/gifted", status_code=204)
+def mark_gifted(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """El que reservo ya lo compro/regalo: la reserva deja de vencer."""
+    res = my_reservation(db, wish_id, user)
+    res.status = "gifted"
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/reservations/mine", response_model=list[schemas.MyReservationOut])
+def my_reservations(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(Reservation)
+        .join(Wish, Wish.id == Reservation.wish_id)
+        .where(Reservation.reserver_id == user.id, Reservation.status.in_(HOLDING), Wish.status == "active")
+        .order_by(Reservation.expires_at)
+    ).all()
+    valid = holding_reservations(db, [r.wish_id for r in rows])
+    return [
+        schemas.MyReservationOut(
+            reservation_id=r.id, status=r.status, expires_at=r.expires_at,
+            wish=r.wish, owner=r.wish.owner,
+        )
+        for r in rows
+        if r.wish_id in valid and valid[r.wish_id].id == r.id
+    ]

@@ -1,0 +1,86 @@
+from datetime import datetime
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+USERNAME_RE = r"^[a-z0-9_.-]{3,30}$"
+EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
+class RegisterIn(BaseModel):
+    username: str = Field(pattern=USERNAME_RE)
+    display_name: str = Field(min_length=1, max_length=100)
+    email: str = Field(pattern=EMAIL_RE, max_length=255)
+    password: str = Field(min_length=8, max_length=64)
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    display_name: str
+
+
+class UserSearchOut(UserOut):
+    following: bool
+
+
+class WishIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    url: Optional[str] = Field(default=None, max_length=500, pattern=r"^https?://")
+    price_estimate: Optional[float] = Field(default=None, ge=0)
+    priority: int = Field(default=2, ge=1, le=3)
+
+
+class WishUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    url: Optional[str] = Field(default=None, max_length=500, pattern=r"^https?://")
+    price_estimate: Optional[float] = Field(default=None, ge=0)
+    priority: Optional[int] = Field(default=None, ge=1, le=3)
+
+
+class WishOwnOut(BaseModel):
+    """Vista del duenio: no muestra reservas para no arruinar la sorpresa."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    description: Optional[str]
+    url: Optional[str]
+    price_estimate: Optional[float]
+    priority: int
+    created_at: datetime
+
+
+Availability = Literal["available", "reserved", "reserved_by_me", "gifted_by_me"]
+
+
+class WishPublicOut(WishOwnOut):
+    availability: Availability
+    reserved_until: Optional[datetime] = None
+
+
+class ReserveIn(BaseModel):
+    days: Optional[int] = Field(default=None, ge=1, le=30)
+
+
+class MyReservationOut(BaseModel):
+    reservation_id: int
+    status: Literal["active", "gifted"]
+    expires_at: datetime
+    wish: WishOwnOut
+    owner: UserOut
