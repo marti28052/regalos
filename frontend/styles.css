@@ -99,7 +99,7 @@ button:disabled { opacity: .5; cursor: default; }
 .item .main { flex: 1; min-width: 0; }
 .item .title { font-weight: 600; }
 .item .meta { color: var(--muted); font-size: .85rem; margin-top: 2px; }
-.item .desc { margin-top: 6px; font-size: .92rem; white-space: pre-wrap; }
+.item .desc { margin-top: 6px; font-size: .92rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .badge {
   display: inline-block;

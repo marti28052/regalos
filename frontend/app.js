@@ -220,7 +220,7 @@ async function renderMine() {
           <div class="main">
             ${wishTitle(w)}
             ${wishMeta(w)}
-            ${w.description ? `<div class="desc">${esc(w.description)}</div>` : ""}
+            ${w.description ? `<div class="desc">${linkify(w.description)}</div>` : ""}
           </div>
           <div class="actions">
             <button class="secondary" data-act="edit" data-id="${w.id}">Editar</button>
@@ -285,6 +285,18 @@ async function renderMine() {
         }
       }
     });
+  });
+}
+
+// Escapa el texto y convierte las URLs en links cortos (dominio/...)
+function linkify(s) {
+  return esc(s).replace(/https?:\/\/[^\s<]+/g, (m) => {
+    let label = m;
+    try {
+      const u = new URL(m.replace(/&amp;/g, "&"));
+      label = u.hostname.replace(/^www\./, "") + (u.pathname.length > 1 ? "/..." : "");
+    } catch (e) { /* deja la URL tal cual */ }
+    return `<a href="${m}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   });
 }
 
@@ -388,7 +400,7 @@ async function renderUser(username) {
           <div class="main">
             ${wishTitle(w)}
             ${wishMeta(w)}
-            ${w.description ? `<div class="desc">${esc(w.description)}</div>` : ""}
+            ${w.description ? `<div class="desc">${linkify(w.description)}</div>` : ""}
           </div>
           <div class="actions">${wishActions(w)}</div>
         </div>`).join("")}
@@ -460,7 +472,7 @@ async function renderReservations() {
             ${wishTitle(w)}
             <div class="meta">Para <a href="#/u/${encodeURIComponent(r.owner.username)}">${esc(r.owner.display_name)}</a>
               ${w.price_estimate != null ? " \u00b7 " + money(w.price_estimate) : ""}</div>
-            ${w.description ? `<div class="desc">${esc(w.description)}</div>` : ""}
+            ${w.description ? `<div class="desc">${linkify(w.description)}</div>` : ""}
           </div>
           <div class="actions">${wishActions(w)}</div>
         </div>`;
