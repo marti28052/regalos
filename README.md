@@ -2,7 +2,7 @@
 
 Sistema web de listas de deseos para regalar algo util sin gran esfuerzo economico.
 
-- Cada persona se registra y carga su lista de deseos (titulo, link, precio aproximado, prioridad, detalles).
+- Cada persona se registra y carga su lista de deseos (titulo, foto, link, precio aproximado, prioridad, detalles).
 - Quien quiere regalar busca y sigue a otras personas para ver sus listas.
 - Reserva un deseo por unos dias (3, 7, 14 o 30), asi nadie mas lo compra mientras tanto.
 - Si no lo compra antes del vencimiento, la reserva se libera sola.
@@ -87,11 +87,20 @@ docker compose down          # para todo, conserva la base
 docker compose down -v       # para todo y BORRA la base
 ```
 
-Backup de la base:
+Backup de la base y de las fotos:
 
 ```bash
 docker compose exec db pg_dump -U regalos regalos > backup.sql
+docker run --rm -v regalos_uploads:/data -v "$PWD":/backup alpine tar czf /backup/uploads.tgz -C /data .
 ```
+
+## Fotos
+
+- Una foto por deseo. Se aceptan JPG, PNG, WEBP y GIF de hasta `MAX_UPLOAD_MB` (8 MB por defecto).
+- El backend la rota segun EXIF, la achica a 1200 px como maximo y la guarda en WEBP.
+  Al re-codificarla se descartan los metadatos EXIF (incluida la ubicacion GPS de las fotos del celular).
+- Se guardan en el volumen `uploads` con un nombre aleatorio. Se sirven sin token
+  (las etiquetas `<img>` no lo envian), asi que solo puede verlas quien conozca la URL.
 
 ## Desarrollo local sin Docker
 
@@ -114,6 +123,9 @@ python -m pytest -q tests        # usa SQLite
 | PATCH | /wishes/{id} | Editar deseo |
 | DELETE | /wishes/{id} | Eliminar deseo |
 | POST | /wishes/{id}/received | Lo recibi, sale de la lista |
+| POST | /wishes/{id}/image | Subir/reemplazar foto (multipart, campo `file`) |
+| DELETE | /wishes/{id}/image | Quitar foto |
+| GET | /uploads/{archivo} | Servir foto (sin token, nombre aleatorio) |
 | GET | /users/search?q= | Buscar personas |
 | GET | /following | Personas que sigo |
 | POST/DELETE | /users/{username}/follow | Seguir / dejar de seguir |

@@ -2,12 +2,13 @@ import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
-from sqlalchemy import or_, select
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy import inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import schemas
+from . import images, schemas
 from .auth import create_token, current_user, hash_password, verify_password
 from .db import Base, engine, get_db
 from .models import Follow, Reservation, User, Wish
@@ -16,10 +17,20 @@ RESERVATION_DAYS = int(os.getenv("RESERVATION_DAYS", "7"))
 HOLDING = ("active", "gifted")  # estados de reserva que bloquean el deseo
 
 
+def ensure_columns() -> None:
+    """Agrega columnas nuevas a tablas existentes (create_all no lo hace)."""
+    cols = {c["name"] for c in inspect(engine).get_columns("wishes")}
+    if "image_filename" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE wishes ADD COLUMN image_filename VARCHAR(100)"))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # MVP: crea las tablas si no existen. Para cambios de esquema, pasar a Alembic.
     Base.metadata.create_all(bind=engine)
+    ensure_columns()
+    images.ensure_upload_dir()
     yield
 
 
@@ -163,9 +174,53 @@ def update_wish(
 @app.delete("/wishes/{wish_id}", status_code=204)
 def delete_wish(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     wish = get_own_wish(db, wish_id, user)
+    filename = wish.image_filename
     db.delete(wish)
     db.commit()
+    images.delete_image(filename)
     return Response(status_code=204)
+
+
+@app.post("/wishes/{wish_id}/image", response_model=schemas.WishOwnOut)
+async def upload_wish_image(
+    wish_id: int,
+    file: UploadFile = File(...),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    wish = get_own_wish(db, wish_id, user)
+    data = await images.read_limited(file)
+    content = images.process_image(data)
+    new_name = images.save_image(content)
+    old_name = wish.image_filename
+    wish.image_filename = new_name
+    db.commit()
+    db.refresh(wish)
+    images.delete_image(old_name)
+    return wish
+
+
+@app.delete("/wishes/{wish_id}/image", status_code=204)
+def delete_wish_image(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    wish = get_own_wish(db, wish_id, user)
+    old_name = wish.image_filename
+    wish.image_filename = None
+    db.commit()
+    images.delete_image(old_name)
+    return Response(status_code=204)
+
+
+@app.get("/uploads/{filename}")
+def get_upload(filename: str):
+    # Sin autenticacion: los <img> no mandan el token. Los nombres son aleatorios (128 bits).
+    path = images.path_for(filename)
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Imagen no encontrada")
+    return FileResponse(
+        path,
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.post("/wishes/{wish_id}/received", status_code=204)
@@ -259,6 +314,7 @@ def user_wishes(username: str, user: User = Depends(current_user), db: Session =
         out.append(schemas.WishPublicOut(
             id=w.id, title=w.title, description=w.description, url=w.url,
             price_estimate=w.price_estimate, priority=w.priority, created_at=w.created_at,
+            image_filename=w.image_filename,
             availability=availability, reserved_until=until,
         ))
     return out

@@ -60,9 +60,31 @@ async function api(path, opts = {}) {
   return data;
 }
 
+const MAX_UPLOAD_MB = 8;
+
+async function apiUpload(path, file) {
+  if (!file.type.startsWith("image/")) throw new Error("El archivo tiene que ser una imagen");
+  if (file.size > MAX_UPLOAD_MB * 1024 * 1024) throw new Error(`La imagen supera ${MAX_UPLOAD_MB} MB`);
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch(API + path, {
+    method: "POST",
+    headers: token ? { "Authorization": "Bearer " + token } : {},
+    body: fd,
+  });
+  if (res.status === 401 && token) {
+    logout();
+    throw new Error("Tu sesi\u00f3n venci\u00f3, volv\u00e9 a entrar");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(errMsg(data));
+  return data;
+}
+
 function formData(form) {
   const out = {};
   for (const [k, v] of new FormData(form).entries()) {
+    if (v instanceof File) continue;
     const t = String(v).trim();
     out[k] = t === "" ? null : t;
   }
@@ -172,6 +194,14 @@ async function renderMine() {
             ${[1, 2, 3].map(p => `<option value="${p}" ${(editing ? editing.priority : 2) === p ? "selected" : ""}>${PRIORITY[p]}</option>`).join("")}
           </select>
         </label>
+        <label class="full">Foto (opcional, JPG/PNG/WEBP, hasta ${MAX_UPLOAD_MB} MB)
+          <input name="image" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
+        </label>
+        ${editing && editing.image_url ? `
+        <div class="full current-photo">
+          <img src="${esc(editing.image_url)}" alt="">
+          <span class="meta">Foto actual. Eleg\u00ed otra arriba para reemplazarla.</span>
+        </div>` : ""}
         <label class="full">Detalles (talle, color, modelo...)
           <textarea name="description" maxlength="2000">${esc(editing ? editing.description : "")}</textarea>
         </label>
@@ -186,6 +216,7 @@ async function renderMine() {
     <div class="list">
       ${wishes.length === 0 ? `<div class="empty">Todav\u00eda no cargaste nada.</div>` : wishes.map(w => `
         <div class="item">
+          ${wishThumb(w)}
           <div class="main">
             ${wishTitle(w)}
             ${wishMeta(w)}
@@ -194,6 +225,7 @@ async function renderMine() {
           <div class="actions">
             <button class="secondary" data-act="edit" data-id="${w.id}">Editar</button>
             <button class="secondary" data-act="received" data-id="${w.id}">Ya lo recib\u00ed</button>
+            ${w.image_url ? `<button class="link" data-act="rmphoto" data-id="${w.id}">Quitar foto</button>` : ""}
             <button class="link" data-act="delete" data-id="${w.id}">Eliminar</button>
           </div>
         </div>`).join("")}
@@ -204,11 +236,28 @@ async function renderMine() {
     const d = formData(ev.target);
     d.priority = Number(d.priority);
     d.price_estimate = d.price_estimate == null ? null : Number(d.price_estimate);
+    delete d.image;
     const id = editingId;
+    const fileInput = ev.target.querySelector('input[name="image"]');
+    const file = fileInput && fileInput.files.length ? fileInput.files[0] : null;
+    const btn = ev.target.querySelector('button[type="submit"]');
+    btn.disabled = true;
     run(async () => {
-      if (id) await api(`/wishes/${id}`, { method: "PATCH", body: d });
-      else await api("/wishes", { method: "POST", body: d });
-      editingId = null;
+      try {
+        const saved = id
+          ? await api(`/wishes/${id}`, { method: "PATCH", body: d })
+          : await api("/wishes", { method: "POST", body: d });
+        editingId = null;
+        if (file) {
+          try {
+            await apiUpload(`/wishes/${saved.id}/image`, file);
+          } catch (e) {
+            throw new Error("El deseo se guard\u00f3, pero la foto no: " + e.message);
+          }
+        }
+      } finally {
+        btn.disabled = false;
+      }
     }, id ? "Cambios guardados" : "Agregado a tu lista");
   });
 
@@ -226,6 +275,10 @@ async function renderMine() {
         if (confirm("\u00bfLo recibiste? Se saca de tu lista.")) {
           run(() => api(`/wishes/${id}/received`, { method: "POST" }), "\u00a1Qu\u00e9 bueno! Lo sacamos de tu lista");
         }
+      } else if (act === "rmphoto") {
+        if (confirm("\u00bfQuitar la foto?")) {
+          run(() => api(`/wishes/${id}/image`, { method: "DELETE" }), "Foto quitada");
+        }
       } else if (act === "delete") {
         if (confirm("\u00bfEliminar este deseo?")) {
           run(() => api(`/wishes/${id}`, { method: "DELETE" }), "Eliminado");
@@ -233,6 +286,12 @@ async function renderMine() {
       }
     });
   });
+}
+
+function wishThumb(w) {
+  if (!w.image_url) return `<div class="thumb empty-thumb"></div>`;
+  return `<a href="${esc(w.image_url)}" target="_blank" rel="noopener" class="thumb">
+    <img src="${esc(w.image_url)}" alt="${esc(w.title)}" loading="lazy"></a>`;
 }
 
 function wishTitle(w) {
@@ -325,6 +384,7 @@ async function renderUser(username) {
     <div class="list">
       ${wishes.length === 0 ? `<div class="empty">No tiene deseos cargados.</div>` : wishes.map(w => `
         <div class="item">
+          ${wishThumb(w)}
           <div class="main">
             ${wishTitle(w)}
             ${wishMeta(w)}
@@ -395,6 +455,7 @@ async function renderReservations() {
         });
         return `
         <div class="item">
+          ${wishThumb(w)}
           <div class="main">
             ${wishTitle(w)}
             <div class="meta">Para <a href="#/u/${encodeURIComponent(r.owner.username)}">${esc(r.owner.display_name)}</a>

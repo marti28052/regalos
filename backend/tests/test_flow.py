@@ -1,8 +1,6 @@
 import os
 from datetime import timedelta
 
-os.environ["DATABASE_URL"] = "sqlite:///./test_regalos.db"
-os.environ["JWT_SECRET"] = "test-secret"
 
 import pytest
 from fastapi.testclient import TestClient

@@ -10,8 +10,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-RUN useradd --create-home --uid 1000 appuser
+RUN useradd --create-home --uid 1000 appuser \
+    && mkdir -p /data/uploads \
+    && chown -R appuser:appuser /data
 USER appuser
+
+ENV UPLOAD_DIR=/data/uploads
+VOLUME ["/data/uploads"]
 
 EXPOSE 8000
 

@@ -37,6 +37,8 @@ class Wish(Base):
     price_estimate: Mapped[Optional[float]] = mapped_column(Numeric(12, 2), nullable=True)
     # 1 = alta, 2 = media, 3 = baja
     priority: Mapped[int] = mapped_column(Integer, default=2)
+    # nombre del archivo en UPLOAD_DIR (ej: abc123.webp), None si no tiene foto
+    image_filename: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     # active | received
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from .images import image_url as build_image_url
 
 USERNAME_RE = r"^[a-z0-9_.-]{3,30}$"
 EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -64,6 +66,12 @@ class WishOwnOut(BaseModel):
     price_estimate: Optional[float]
     priority: int
     created_at: datetime
+    image_filename: Optional[str] = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def image_url(self) -> Optional[str]:
+        return build_image_url(self.image_filename)
 
 
 Availability = Literal["available", "reserved", "reserved_by_me", "gifted_by_me"]

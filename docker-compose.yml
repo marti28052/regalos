@@ -22,6 +22,9 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Definir JWT_SECRET en .env}
       JWT_DAYS: ${JWT_DAYS:-7}
       RESERVATION_DAYS: ${RESERVATION_DAYS:-7}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-8}
+    volumes:
+      - uploads:/data/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -63,5 +66,6 @@ services:
 
 volumes:
   pgdata:
+  uploads:
   letsencrypt:
   certbot-www:
