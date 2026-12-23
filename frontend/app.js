@@ -182,7 +182,7 @@ function renderAuth(mode) {
         ? "Entr\u00e1 o cre\u00e1 tu cuenta para sumarte al amigo invisible. Despu\u00e9s carg\u00e1 tu lista as\u00ed sab\u00e9n qu\u00e9 regalarte."
         : pending
         ? `Para reservar en la lista de <b>@${esc(pending)}</b> necesit\u00e1s una cuenta. As\u00ed nadie m\u00e1s compra lo mismo.`
-        : "Listas de deseos para regalar algo \u00fatil"}</p>
+        : "Tu deseo, mi regalo"}</p>
       <form id="authForm">
         <label>Usuario
           <input name="username" required autocomplete="username" placeholder="ej: martin">
@@ -711,7 +711,7 @@ async function renderPublic(username) {
   } catch (e) {
     view.innerHTML = `
       <div class="public-cta card">
-        <div><b>Regalos</b> \u00b7 listas de deseos para regalar algo \u00fatil</div>
+        <div><b>Concedido</b> \u00b7 tu deseo, mi regalo</div>
         <div class="actions"><a class="button" href="#/register">Crear mi lista</a></div>
       </div>
       <div class="empty">Esta lista no existe o es privada.</div>`;
@@ -721,7 +721,7 @@ async function renderPublic(username) {
   const n = data.wishes.length;
   view.innerHTML = `
     <div class="public-cta card">
-      <div><b>Regalos</b> \u00b7 cada uno arma su lista y los dem\u00e1s reservan, as\u00ed nadie repite.</div>
+      <div><b>Concedido</b> \u00b7 cada uno arma su lista y los dem\u00e1s reservan, as\u00ed nadie repite.</div>
       <div class="actions">
         <a class="button" href="#/register" id="ctaRegister">Crear mi lista gratis</a>
         <a href="#/login" id="ctaLogin">Entrar</a>

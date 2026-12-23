@@ -25,7 +25,7 @@ ALLOWED_PORTS = {80, 443, 8080, 8443}
 MAX_HTML_BYTES = 2_000_000
 MAX_REDIRECTS = 5
 TIMEOUT = httpx.Timeout(8.0, connect=5.0)
-USER_AGENT = "Mozilla/5.0 (compatible; RegalosBot/1.0; vista previa de links)"
+USER_AGENT = "Mozilla/5.0 (compatible; ConcedidoBot/1.0; vista previa de links)"
 VERIFY: object = True  # los tests lo reemplazan por un SSLContext propio
 
 

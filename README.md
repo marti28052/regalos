@@ -1,4 +1,6 @@
-# Regalos
+# Concedido
+
+*Tu deseo, mi regalo.*
 
 Sistema web de listas de deseos para regalar algo util sin gran esfuerzo economico.
 
@@ -51,12 +53,25 @@ Si los puertos 80/443 del host ya estan ocupados, cambiar `HTTP_PORT` y `HTTPS_P
 
 ## HTTPS con Let's Encrypt
 
-Cuando tengas el dominio:
+Dominios previstos: `concedido.ar` (principal) y `concedido.com.ar`, `consedido.ar`,
+`consedido.com.ar` (secundarios: redirigen al principal con 301, conservando la ruta, asi
+los links `/l/...` e `/i/...` escritos con S o con .com.ar tambien funcionan).
 
-1. Crear el registro DNS `A` del dominio apuntando a la IP publica.
+Cuando tengas los dominios:
+
+1. Crear el registro DNS `A` de cada dominio apuntando a la IP publica.
 2. Publicar el puerto 80 y 443 publicos hacia `HTTP_PORT` y `HTTPS_PORT` de este host
    (NAT/VIP en el firewall). Let's Encrypt valida siempre por el puerto 80 publico.
-3. En `.env` completar `DOMAIN` y `LE_EMAIL`, y aplicar:
+3. En `.env` completar:
+
+   ```bash
+   DOMAIN=concedido.ar
+   DOMAIN_ALIASES=concedido.com.ar consedido.ar consedido.com.ar
+   PUBLIC_BASE_URL=https://concedido.ar
+   LE_EMAIL=tu-mail@ejemplo.com
+   ```
+
+   y aplicar:
 
    ```bash
    docker compose up -d
@@ -74,8 +89,11 @@ Cuando tengas el dominio:
    ./scripts/obtener-certificado.sh --force
    ```
 
-El script hace una prueba previa de que `http://DOMAIN/.well-known/acme-challenge/` llega
-a este servidor. Si el firewall no hace hairpin NAT esa prueba puede fallar desde adentro
+Se pide un solo certificado con todos los nombres (principal + secundarios). Si mas adelante
+agregas un dominio a `DOMAIN_ALIASES`, volve a correr el script: amplia el certificado existente.
+
+El script hace una prueba previa de que `http://<cada dominio>/.well-known/acme-challenge/`
+llega a este servidor. Si el firewall no hace hairpin NAT esa prueba puede fallar desde adentro
 aunque funcione desde internet; en ese caso usar `SKIP_PRECHECK=1 ./scripts/obtener-certificado.sh ...`.
 
 La renovacion es automatica: el contenedor `certbot` corre `certbot renew` cada 12 h y el

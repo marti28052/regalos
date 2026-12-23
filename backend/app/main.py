@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Regalos API", lifespan=lifespan)
+app = FastAPI(title="Concedido API", lifespan=lifespan)
 
 
 from .groups import router as groups_router  # noqa: E402
@@ -560,7 +560,7 @@ SHARE_TEMPLATE = """<!DOCTYPE html>
 <title>{title}</title>
 <meta name="description" content="{desc}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Regalos">
+<meta property="og:site_name" content="Concedido">
 <meta property="og:locale" content="es_AR">
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{desc}">
@@ -586,7 +586,7 @@ def share_page(username: str, request: Request, db: Session = Depends(get_db)):
         name = username.lower()
         spa = f"/#/l/{name}" if USERNAME_RE.match(name) else "/"
         page = SHARE_TEMPLATE.format(
-            title="Regalos", desc="Listas de deseos para regalar algo \u00fatil.", url=html.escape(base + "/"),
+            title="Concedido", desc="Tu deseo, mi regalo. Listas de deseos para regalar sin repetir.", url=html.escape(base + "/"),
             image_tags="", card="summary", spa=html.escape(spa), spa_js=f'"{spa}"',
         )
         return HTMLResponse(page, status_code=404)
@@ -623,7 +623,7 @@ def share_invite(code: str, request: Request, db: Session = Depends(get_db)):
     group = db.scalar(select(Group).where(Group.invite_code == code)) if CODE_RE.match(code) else None
     if group is None:
         page = SHARE_TEMPLATE.format(
-            title="Regalos", desc="Invitaci\u00f3n no v\u00e1lida.", url=html.escape(base + "/"),
+            title="Concedido", desc="Invitaci\u00f3n no v\u00e1lida.", url=html.escape(base + "/"),
             image_tags="", card="summary", spa="/", spa_js='"/"',
         )
         return HTMLResponse(page, status_code=404)

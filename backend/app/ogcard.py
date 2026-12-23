@@ -6,6 +6,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from . import images
 
 W, H = 1200, 630
+BRAND = "Concedido"
+SLOGAN = "Tu deseo, mi regalo"
 BG = (246, 244, 240)
 TEXT = (31, 29, 26)
 MUTED = (107, 102, 94)
@@ -115,8 +117,11 @@ def render(user, wish_count: int, wish_images: list[str]) -> bytes:
 
     # marca
     brand_f = _font(34, bold=True)
-    bw = d.textlength("Regalos", font=brand_f)
-    d.text((W - 80 - bw, H - 80), "Regalos", font=brand_f, fill=ACCENT)
+    bw = d.textlength(BRAND, font=brand_f)
+    d.text((W - 80 - bw, H - 88), BRAND, font=brand_f, fill=ACCENT)
+    slogan_f = _font(22)
+    sw = d.textlength(SLOGAN, font=slogan_f)
+    d.text((W - 80 - sw, H - 48), SLOGAN, font=slogan_f, fill=MUTED)
 
     out = io.BytesIO()
     img.save(out, "JPEG", quality=86, optimize=False, progressive=True)
