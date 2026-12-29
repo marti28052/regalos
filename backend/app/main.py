@@ -12,7 +12,7 @@ from sqlalchemy import func, inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import images, linkpreview, ogcard, schemas
+from . import images, linkpreview, ogcard, ratelimit, schemas
 from .auth import create_token, current_user, hash_password, verify_password
 from .db import Base, engine, get_db
 from .models import Follow, Reservation, User, Wish
@@ -134,7 +134,8 @@ def health():
 # ---------- auth ----------
 
 @app.post("/auth/register", response_model=schemas.TokenOut, status_code=201)
-def register(data: schemas.RegisterIn, db: Session = Depends(get_db)):
+def register(data: schemas.RegisterIn, request: Request, db: Session = Depends(get_db)):
+    ratelimit.check_and_record_registration(ratelimit.client_ip(request))
     user = User(
         username=data.username.lower(),
         display_name=data.display_name.strip(),
@@ -151,11 +152,22 @@ def register(data: schemas.RegisterIn, db: Session = Depends(get_db)):
     return schemas.TokenOut(access_token=create_token(user.id))
 
 
+# Hash de relleno: si el usuario no existe se verifica igual contra esto,
+# asi la respuesta tarda lo mismo y no se puede saber que usuarios existen.
+_DUMMY_HASH = hash_password("clave-de-relleno-no-usar")
+
+
 @app.post("/auth/login", response_model=schemas.TokenOut)
-def login(data: schemas.LoginIn, db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.username == data.username.lower()))
-    if user is None or not verify_password(data.password, user.password_hash):
+def login(data: schemas.LoginIn, request: Request, db: Session = Depends(get_db)):
+    ip = ratelimit.client_ip(request)
+    username = data.username.strip().lower()[:64]
+    ratelimit.check_login_allowed(ip, username)
+    user = db.scalar(select(User).where(User.username == username))
+    ok = verify_password(data.password, user.password_hash if user else _DUMMY_HASH) and user is not None
+    if not ok:
+        ratelimit.record_login_failure(ip, username)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario o clave incorrectos")
+    ratelimit.record_login_success(ip, username)
     return schemas.TokenOut(access_token=create_token(user.id))
 
 

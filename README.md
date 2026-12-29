@@ -218,6 +218,29 @@ Algunas tiendas bloquean pedidos automaticos; en ese caso la web avisa y se comp
 | POST | /invites/{codigo}/join | Sumarse |
 | GET | /share-invite/{codigo} | Vista previa para WhatsApp (nginx: /i/{codigo}) |
 
+## Limite de intentos de login
+
+Dos capas:
+
+- **nginx (proxy):** `/api/auth/` acepta 20 pedidos por minuto por IP (rafaga de 10). Lo que
+  pase de eso recibe 429 sin llegar a la app.
+- **Backend** (`backend/app/ratelimit.py`), cuenta intentos fallidos:
+  - 5 fallos de la misma IP con el mismo usuario en 15 min -> bloqueo de 15 min para esa IP y ese usuario
+    (desde otra IP el usuario puede seguir entrando, asi nadie puede bloquear la cuenta de otro)
+  - 20 fallos de una IP con cualquier usuario en 15 min -> esa IP espera
+  - 50 fallos contra un mismo usuario desde cualquier IP en 1 hora -> ese usuario espera (ataque distribuido)
+  - 10 registros por IP por hora
+  - un login correcto limpia los fallos de esa IP + usuario
+  - mismo mensaje y mismo tiempo de respuesta exista o no el usuario
+
+Los valores se pueden cambiar en `.env` (`LOGIN_MAX_FAILS_PAIR`, `LOGIN_MAX_FAILS_IP`,
+`LOGIN_MAX_FAILS_USER`, `LOGIN_WINDOW_SECONDS`, `LOGIN_LOCK_SECONDS`, `REGISTER_MAX_PER_IP`).
+El estado vive en memoria: se reinicia si se reinicia el backend, y alcanza mientras haya un
+solo proceso de uvicorn.
+
+El proxy pisa `X-Forwarded-For` con la IP real de quien se conecta, asi que no se puede
+falsear la IP para esquivar los limites.
+
 ## Pendientes / ideas
 
 - Migraciones con Alembic (hoy las tablas se crean al iniciar).

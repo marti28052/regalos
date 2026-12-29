@@ -1,6 +1,12 @@
 # Generado al iniciar el contenedor a partir de este template (envsubst).
 # Variables: DOMAIN, HTTPS_PUBLIC_PORT
 
+# Limite por IP para login/registro: 20 pedidos por minuto, con rafaga de 10.
+# La app ademas cuenta intentos fallidos (ver backend/app/ratelimit.py).
+limit_req_zone $binary_remote_addr zone=auth:10m rate=20r/m;
+limit_req_status 429;
+limit_req_log_level warn;
+
 # HTTP: solo desafio de Let's Encrypt y redireccion a HTTPS
 server {
     listen 80 default_server;
@@ -37,12 +43,32 @@ server {
 
     client_max_body_size 10m;
 
+    # 429 del limite de nginx en JSON, como los errores de la API
+    error_page 429 = @too_many;
+    location @too_many {
+        default_type application/json;
+        add_header Retry-After 60 always;
+        return 429 '{"detail":"Demasiados intentos. Prob\u00e1 de nuevo en 1 minuto."}';
+    }
+
+    # Somos el borde: X-Forwarded-For se PISA con la IP real (no se agrega a lo que
+    # mande el cliente), asi nadie puede falsear su IP para esquivar los limites.
+    location /api/auth/ {
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://frontend:80;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
     location / {
         proxy_pass http://frontend:80;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
 }
