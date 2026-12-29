@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from . import schemas
+from . import notifications, schemas
 from .auth import current_user
 from .db import get_db
 from .models import Assignment, Group, GroupMember, User
@@ -197,6 +197,7 @@ def draw(group_id: int, user: User = Depends(current_user), db: Session = Depend
     group.drawn_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(group)
+    notifications.notify_draw(db, group)
     return _detail(db, group, user)
 
 

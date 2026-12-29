@@ -12,7 +12,7 @@ from sqlalchemy import func, inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import images, linkpreview, ogcard, ratelimit, schemas
+from . import images, linkpreview, notifications, ogcard, ratelimit, schemas
 from .auth import create_token, current_user, hash_password, verify_password
 from .db import Base, engine, get_db
 from .models import Follow, Reservation, User, Wish
@@ -26,6 +26,8 @@ NEW_COLUMNS = [
     ("wishes", "image_filename", "VARCHAR(100)"),
     ("users", "avatar_filename", "VARCHAR(100)"),
     ("users", "list_public", "BOOLEAN NOT NULL DEFAULT TRUE"),
+    ("users", "notify_email", "BOOLEAN NOT NULL DEFAULT TRUE"),
+    ("reservations", "reminder_sent_at", "TIMESTAMP WITH TIME ZONE"),
 ]
 
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
@@ -50,7 +52,9 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     ensure_columns()
     images.ensure_upload_dir()
+    stop_scheduler = notifications.start_scheduler()
     yield
+    stop_scheduler.set()
 
 
 app = FastAPI(title="Concedido API", lifespan=lifespan)
@@ -168,6 +172,36 @@ def login(data: schemas.LoginIn, request: Request, db: Session = Depends(get_db)
         ratelimit.record_login_failure(ip, username)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario o clave incorrectos")
     ratelimit.record_login_success(ip, username)
+    return schemas.TokenOut(access_token=create_token(user.id))
+
+
+FORGOT_MESSAGE = (
+    "Si hay una cuenta con ese mail, te mandamos un link para elegir una nueva contrase\u00f1a. "
+    "Revis\u00e1 tambi\u00e9n la carpeta de spam."
+)
+
+
+@app.post("/auth/forgot", status_code=202)
+def forgot_password(data: schemas.ForgotIn, request: Request, db: Session = Depends(get_db)):
+    """Siempre responde lo mismo, exista o no el mail (no revela que cuentas hay)."""
+    email = data.email.strip().lower()
+    if not ratelimit.check_forgot(ratelimit.client_ip(request), email):
+        return {"detail": FORGOT_MESSAGE}
+    user = db.scalar(select(User).where(User.email == email))
+    if user is not None:
+        token = notifications.create_reset_token(db, user)
+        notifications.send_reset_email(user, token, base=None if notifications.PUBLIC_BASE_URL else base_url(request))
+    return {"detail": FORGOT_MESSAGE}
+
+
+@app.post("/auth/reset", response_model=schemas.TokenOut)
+def reset_password(data: schemas.ResetIn, db: Session = Depends(get_db)):
+    user = notifications.consume_reset_token(db, data.token.strip())
+    if user is None:
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El link no es v\u00e1lido o ya venci\u00f3. Ped\u00ed uno nuevo.")
+    user.password_hash = hash_password(data.password)
+    db.commit()
     return schemas.TokenOut(access_token=create_token(user.id))
 
 

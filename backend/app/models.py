@@ -18,6 +18,8 @@ class User(Base):
     avatar_filename: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     # si es True, la lista se puede ver sin cuenta en /l/<usuario>
     list_public: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # avisos por mail (sorteo, reserva por vencer); recuperar clave llega siempre
+    notify_email: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -63,6 +65,8 @@ class Reservation(Base):
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # cuando se mando el aviso de "tu reserva vence pronto" (para no repetirlo)
+    reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     wish: Mapped[Wish] = relationship()
 
@@ -107,3 +111,16 @@ class Assignment(Base):
     group_id: Mapped[int] = mapped_column(ForeignKey("gift_groups.id", ondelete="CASCADE"), index=True)
     giver_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     receiver_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+
+
+class PasswordReset(Base):
+    """Token para recuperar la clave. Se guarda solo el hash: un robo de la base no sirve para entrar."""
+
+    __tablename__ = "password_resets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

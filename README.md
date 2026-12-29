@@ -241,7 +241,61 @@ solo proceso de uvicorn.
 El proxy pisa `X-Forwarded-For` con la IP real de quien se conecta, asi que no se puede
 falsear la IP para esquivar los limites.
 
+## Mails
+
+La app manda:
+
+- **Recuperar contrasena** (siempre): link de un solo uso que vence en 1 hora. En la base se guarda solo
+  el hash del token. Se responde igual exista o no el mail, y hay limite de pedidos por IP y por mail.
+- **Resultado del amigo invisible**: a cada participante, a quien le toco y el link al grupo.
+- **Reserva por vencer**: 24 h antes (configurable con `REMINDER_HOURS_BEFORE`), un recordatorio a
+  quien reservo. Lo revisa una tarea interna del backend cada 15 minutos, y no se repite.
+
+Los avisos (sorteo y reserva) se pueden apagar en Mi perfil. Si el servidor SMTP falla, el pedido
+no se rompe: el error queda en el log del backend.
+
+### Probar sin mandar mails reales (Mailpit)
+
+```bash
+# en .env
+SMTP_HOST=mailpit
+SMTP_PORT=1025
+SMTP_SECURITY=none
+
+docker compose --profile mail-test up -d
+```
+
+Todos los mails quedan en `http://<host>:8025`. No publiques ese puerto a internet.
+
+### Produccion con un servicio de envio
+
+1. Crear cuenta en un servicio de envio transaccional (Brevo, Mailgun, Amazon SES, Resend...).
+2. Agregar el dominio `concedido.com.ar` en el servicio. Te va a dar registros DNS para cargar en
+   Cloudflare (todos en "DNS only"):
+   - **SPF** (TXT en `@`): por ejemplo `v=spf1 include:<el-del-servicio> ~all`. Si ya hay un SPF,
+     se agrega el `include` al existente: tiene que haber uno solo.
+   - **DKIM** (TXT o CNAME, con el nombre que indique el servicio).
+   - **DMARC** (TXT en `_dmarc`): para empezar `v=DMARC1; p=none; rua=mailto:tu-mail@ejemplo.com`.
+     Cuando todo ande unas semanas, se puede endurecer a `p=quarantine`.
+3. Esperar a que el servicio marque el dominio como verificado.
+4. En `.env`:
+   ```bash
+   SMTP_HOST=<host SMTP del servicio>
+   SMTP_PORT=587
+   SMTP_SECURITY=starttls
+   SMTP_USER=<usuario SMTP>
+   SMTP_PASSWORD=<clave SMTP>
+   MAIL_FROM=Concedido <avisos@concedido.com.ar>
+   ```
+5. `docker compose up -d` y probar con "Olvidaste tu contrasena?" desde la web.
+
+Para que las respuestas a `avisos@concedido.com.ar` no se pierdan, se puede activar "Email Routing"
+en Cloudflare y reenviarlas a tu casilla personal.
+
 ## Pendientes / ideas
+
+- Bloqueo por pais (GeoIP): via Cloudflare, MikroTik o nginx con GeoIP2. Cuidar no bloquear la
+  validacion de Let's Encrypt ni los bots de vista previa (WhatsApp/Meta).
 
 - Migraciones con Alembic (hoy las tablas se crean al iniciar).
 - Recuperacion de clave por email.

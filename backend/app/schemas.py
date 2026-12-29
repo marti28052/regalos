@@ -45,11 +45,22 @@ class UserOut(BaseModel):
 class MeOut(UserOut):
     email: str
     list_public: bool
+    notify_email: bool
 
 
 class MeUpdate(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     list_public: Optional[bool] = None
+    notify_email: Optional[bool] = None
+
+
+class ForgotIn(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+
+
+class ResetIn(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str = Field(min_length=8, max_length=64)
 
 
 class UserSearchOut(UserOut):

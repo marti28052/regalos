@@ -35,6 +35,9 @@ LOGIN_MAX_FAILS_USER = _env_int("LOGIN_MAX_FAILS_USER", 50)
 USER_WINDOW = 60 * 60
 REGISTER_MAX_PER_IP = _env_int("REGISTER_MAX_PER_IP", 10)
 REGISTER_WINDOW = 60 * 60
+FORGOT_MAX_PER_IP = _env_int("FORGOT_MAX_PER_IP", 10)
+FORGOT_MAX_PER_EMAIL = _env_int("FORGOT_MAX_PER_EMAIL", 3)
+FORGOT_WINDOW = 60 * 60
 
 MAX_KEYS = 100_000  # tope de memoria: si se supera se limpia lo vencido
 
@@ -95,6 +98,8 @@ _pair_fails = SlidingWindow(LOGIN_WINDOW)
 _ip_fails = SlidingWindow(LOGIN_WINDOW)
 _user_fails = SlidingWindow(USER_WINDOW)
 _registrations = SlidingWindow(REGISTER_WINDOW)
+_forgot_ip = SlidingWindow(FORGOT_WINDOW)
+_forgot_email = SlidingWindow(FORGOT_WINDOW)
 _locks: dict[str, float] = {}  # par ip|usuario -> hasta cuando esta bloqueado
 _locks_mutex = threading.Lock()
 
@@ -156,9 +161,23 @@ def check_and_record_registration(ip: str) -> None:
     _registrations.add(ip, now)
 
 
+def check_forgot(ip: str, email: str) -> bool:
+    """429 si la IP pide demasiados mails. Devuelve False si ese mail ya recibio
+    demasiados en la ultima hora (se responde igual, pero no se manda otro)."""
+    now = time.monotonic()
+    wait = _forgot_ip.retry_after(ip, FORGOT_MAX_PER_IP, now)
+    if wait:
+        raise _too_many(wait)
+    _forgot_ip.add(ip, now)
+    if _forgot_email.count(email, now) >= FORGOT_MAX_PER_EMAIL:
+        return False
+    _forgot_email.add(email, now)
+    return True
+
+
 def reset_all() -> None:
     """Para tests."""
-    for w in (_pair_fails, _ip_fails, _user_fails, _registrations):
+    for w in (_pair_fails, _ip_fails, _user_fails, _registrations, _forgot_ip, _forgot_email):
         w.clear()
     with _locks_mutex:
         _locks.clear()

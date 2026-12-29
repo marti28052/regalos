@@ -30,6 +30,13 @@ services:
       LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-900}
       LOGIN_LOCK_SECONDS: ${LOGIN_LOCK_SECONDS:-900}
       REGISTER_MAX_PER_IP: ${REGISTER_MAX_PER_IP:-10}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      MAIL_FROM: ${MAIL_FROM:-Concedido <no-reply@localhost>}
+      REMINDER_HOURS_BEFORE: ${REMINDER_HOURS_BEFORE:-24}
     volumes:
       - uploads:/data/uploads
     depends_on:
@@ -71,6 +78,18 @@ services:
     volumes:
       - letsencrypt:/etc/letsencrypt
       - certbot-www:/var/www/certbot
+
+  # Solo para desarrollo/QA: atrapa todos los mails y los muestra en una web.
+  # Se levanta con: docker compose --profile mail-test up -d
+  # Web: http://<host>:8025   (no publicar este puerto a internet)
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    profiles: ["mail-test"]
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    environment:
+      MP_MAX_MESSAGES: 500
 
 volumes:
   pgdata:

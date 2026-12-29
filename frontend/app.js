@@ -204,6 +204,7 @@ function renderAuth(mode) {
         </label>
         <button type="submit">${isLogin ? "Entrar" : "Registrarme"}</button>
       </form>
+      ${isLogin ? `<div class="switch"><a href="#/forgot">\u00bfOlvidaste tu contrase\u00f1a?</a></div>` : ""}
       <div class="switch">
         ${isLogin
           ? `\u00bfNo ten\u00e9s cuenta? <a href="#/register">Registrate</a>`
@@ -599,6 +600,11 @@ async function renderProfile() {
           <input name="display_name" required maxlength="100" value="${esc(me.display_name)}">
         </label>
         <label class="full check">
+          <input type="checkbox" name="notify_email" ${me.notify_email ? "checked" : ""}>
+          <span><b>Recibir avisos por mail</b> a ${esc(me.email)}: resultado del amigo invisible y reservas a punto de vencer.
+          Los mails para recuperar la contrase\u00f1a llegan siempre.</span>
+        </label>
+        <label class="full check">
           <input type="checkbox" name="list_public" ${me.list_public ? "checked" : ""}>
           <span><b>Lista p\u00fablica.</b> Cualquiera con tu link la puede ver sin cuenta (para reservar s\u00ed necesita una).
           Si la desactiv\u00e1s, solo la ven los usuarios registrados.</span>
@@ -613,6 +619,7 @@ async function renderProfile() {
     const body = {
       display_name: f.display_name.value.trim(),
       list_public: f.list_public.checked,
+      notify_email: f.notify_email.checked,
     };
     run(async () => { me = await api("/me", { method: "PATCH", body }); }, "Guardado");
   });
@@ -1070,6 +1077,74 @@ function updateTopbar(page) {
   });
 }
 
+// ---------- recuperar contrasena ----------
+
+function renderForgot() {
+  view.innerHTML = `
+    <div class="auth card">
+      <h1>Recuperar contrase\u00f1a</h1>
+      <p class="sub" style="text-align:center">Pon\u00e9 el mail con el que te registraste y te mandamos un link para elegir una nueva.</p>
+      <form id="forgotForm">
+        <label>Email <input name="email" type="email" required autocomplete="email"></label>
+        <button type="submit">Mandarme el link</button>
+      </form>
+      <div id="forgotDone" class="hidden"></div>
+      <div class="switch"><a href="#/login">Volver a entrar</a></div>
+    </div>`;
+  document.getElementById("forgotForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = ev.target.querySelector("button");
+    btn.disabled = true;
+    try {
+      const r = await api("/auth/forgot", { method: "POST", body: { email: ev.target.email.value.trim() } });
+      ev.target.classList.add("hidden");
+      const done = document.getElementById("forgotDone");
+      done.classList.remove("hidden");
+      done.innerHTML = `<p class="sub" style="text-align:center">${esc(r.detail)}</p>`;
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+    }
+  });
+}
+
+function renderReset(resetToken) {
+  view.innerHTML = `
+    <div class="auth card">
+      <h1>Nueva contrase\u00f1a</h1>
+      <form id="resetForm">
+        <label>Nueva contrase\u00f1a
+          <input name="password" type="password" required minlength="8" maxlength="64" autocomplete="new-password">
+        </label>
+        <label>Repetila
+          <input name="password2" type="password" required minlength="8" maxlength="64" autocomplete="new-password">
+        </label>
+        <button type="submit">Guardar y entrar</button>
+      </form>
+      <div class="switch"><a href="#/forgot">Pedir otro link</a></div>
+    </div>`;
+  document.getElementById("resetForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    if (f.password.value !== f.password2.value) {
+      toast("Las contrase\u00f1as no coinciden", true);
+      return;
+    }
+    try {
+      const res = await api("/auth/reset", { method: "POST", body: { token: resetToken, password: f.password.value } });
+      token = res.access_token;
+      localStorage.setItem("token", token);
+      toast("Listo, ya cambiaste tu contrase\u00f1a");
+      // saca el token de la URL (y del historial); afterLogin navega a #/mine
+      history.replaceState(null, "", location.pathname + "#/");
+      await afterLogin();
+      await route();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+}
+
 // ---------- router ----------
 
 async function route() {
@@ -1098,6 +1173,18 @@ async function route() {
     }
     document.getElementById("topbar").classList.add("hidden");
     await renderPublic(username);
+    return;
+  }
+
+  // Recuperar contrasena: no requieren sesion
+  if (page === "forgot") {
+    document.getElementById("topbar").classList.add("hidden");
+    renderForgot();
+    return;
+  }
+  if (page === "reset" && parts[1]) {
+    document.getElementById("topbar").classList.add("hidden");
+    renderReset(decodeURIComponent(parts[1]));
     return;
   }
 
