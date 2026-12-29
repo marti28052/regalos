@@ -46,6 +46,16 @@ class MeOut(UserOut):
     email: str
     list_public: bool
     notify_email: bool
+    email_verified_at: Optional[datetime] = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def email_verified(self) -> bool:
+        return self.email_verified_at is not None
+
+
+class VerifyIn(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
 
 
 class MeUpdate(BaseModel):

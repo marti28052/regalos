@@ -20,6 +20,8 @@ class User(Base):
     list_public: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # avisos por mail (sorteo, reserva por vencer); recuperar clave llega siempre
     notify_email: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # None = mail sin confirmar
+    email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -117,6 +119,19 @@ class PasswordReset(Base):
     """Token para recuperar la clave. Se guarda solo el hash: un robo de la base no sirve para entrar."""
 
     __tablename__ = "password_resets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EmailVerification(Base):
+    """Token para confirmar el mail. Se guarda solo el hash."""
+
+    __tablename__ = "email_verifications"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

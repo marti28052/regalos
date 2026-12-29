@@ -28,7 +28,14 @@ NEW_COLUMNS = [
     ("users", "list_public", "BOOLEAN NOT NULL DEFAULT TRUE"),
     ("users", "notify_email", "BOOLEAN NOT NULL DEFAULT TRUE"),
     ("reservations", "reminder_sent_at", "TIMESTAMP WITH TIME ZONE"),
+    ("users", "email_verified_at", "TIMESTAMP WITH TIME ZONE"),
 ]
+
+# Al agregar estas columnas a una base existente, se completan los datos viejos.
+# Los usuarios que ya existian antes de la confirmacion de mail quedan como confirmados.
+BACKFILL = {
+    ("users", "email_verified_at"): "UPDATE users SET email_verified_at = {created_or_now}",
+}
 
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 USERNAME_RE = re.compile(r"^[a-z0-9_.-]{3,30}$")
@@ -44,6 +51,9 @@ def ensure_columns() -> None:
         if column not in cols:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}"))
+                if (table, column) in BACKFILL:
+                    source = "created_at" if "created_at" in cols else "CURRENT_TIMESTAMP"
+                    conn.execute(text(BACKFILL[(table, column)].format(created_or_now=source)))
 
 
 @asynccontextmanager
@@ -155,7 +165,32 @@ def register(data: schemas.RegisterIn, request: Request, db: Session = Depends(g
         raise HTTPException(status.HTTP_409_CONFLICT, "El usuario o email ya existe")
     total = db.scalar(select(func.count()).select_from(User)) or 0
     notifications.notify_admins_signup(user, total)
+    base = None if notifications.PUBLIC_BASE_URL else base_url(request)
+    notifications.send_verification_email(user, notifications.create_verification_token(db, user), base=base)
     return schemas.TokenOut(access_token=create_token(user.id))
+
+
+@app.post("/auth/verify-email")
+def verify_email(data: schemas.VerifyIn, db: Session = Depends(get_db)):
+    """Sin sesion: el link del mail se puede abrir en cualquier dispositivo."""
+    user = notifications.consume_verification_token(db, data.token.strip())
+    if user is None:
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El link no es v\u00e1lido o ya venci\u00f3. Ped\u00ed uno nuevo desde la app.")
+    if user.email_verified_at is None:
+        user.email_verified_at = notifications.now_utc()
+    db.commit()
+    return {"detail": "Mail confirmado", "username": user.username}
+
+
+@app.post("/me/resend-verification", status_code=202)
+def resend_verification(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.email_verified_at is not None:
+        return {"detail": "Tu mail ya est\u00e1 confirmado"}
+    ratelimit.check_resend_verification(user.id)
+    base = None if notifications.PUBLIC_BASE_URL else base_url(request)
+    notifications.send_verification_email(user, notifications.create_verification_token(db, user), base=base)
+    return {"detail": f"Te mandamos otro mail a {user.email}"}
 
 
 # Hash de relleno: si el usuario no existe se verifica igual contra esto,

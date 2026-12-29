@@ -38,6 +38,7 @@ REGISTER_WINDOW = 60 * 60
 FORGOT_MAX_PER_IP = _env_int("FORGOT_MAX_PER_IP", 10)
 FORGOT_MAX_PER_EMAIL = _env_int("FORGOT_MAX_PER_EMAIL", 3)
 FORGOT_WINDOW = 60 * 60
+RESEND_MAX_PER_USER = _env_int("RESEND_VERIFICATION_MAX", 3)
 
 MAX_KEYS = 100_000  # tope de memoria: si se supera se limpia lo vencido
 
@@ -100,6 +101,7 @@ _user_fails = SlidingWindow(USER_WINDOW)
 _registrations = SlidingWindow(REGISTER_WINDOW)
 _forgot_ip = SlidingWindow(FORGOT_WINDOW)
 _forgot_email = SlidingWindow(FORGOT_WINDOW)
+_resend = SlidingWindow(60 * 60)
 _locks: dict[str, float] = {}  # par ip|usuario -> hasta cuando esta bloqueado
 _locks_mutex = threading.Lock()
 
@@ -175,9 +177,18 @@ def check_forgot(ip: str, email: str) -> bool:
     return True
 
 
+def check_resend_verification(user_id: int) -> None:
+    now = time.monotonic()
+    key = str(user_id)
+    wait = _resend.retry_after(key, RESEND_MAX_PER_USER, now)
+    if wait:
+        raise _too_many(wait)
+    _resend.add(key, now)
+
+
 def reset_all() -> None:
     """Para tests."""
-    for w in (_pair_fails, _ip_fails, _user_fails, _registrations, _forgot_ip, _forgot_email):
+    for w in (_pair_fails, _ip_fails, _user_fails, _registrations, _forgot_ip, _forgot_email, _resend):
         w.clear()
     with _locks_mutex:
         _locks.clear()

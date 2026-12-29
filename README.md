@@ -251,6 +251,9 @@ La app manda:
 - **Reserva por vencer**: 24 h antes (configurable con `REMINDER_HOURS_BEFORE`), un recordatorio a
   quien reservo. Lo revisa una tarea interna del backend cada 15 minutos, y no se repite.
 
+- **Confirmar mail** (al registrarse): link de un solo uso que vence en 48 horas. Mientras no se
+  confirme, la app se usa igual pero se ve un aviso con "Reenviar mail" (hasta 3 por hora) y no se
+  mandan avisos automaticos a esa direccion. Los usuarios que ya existian quedan como confirmados.
 - **Aviso a administradores**: por cada usuario nuevo, un mail a cada direccion de `ADMIN_EMAILS`
   (nombre, usuario, mail, privacidad de la lista y total de usuarios).
 

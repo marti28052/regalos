@@ -19,12 +19,22 @@ def client(monkeypatch):
     Base.metadata.drop_all(bind=engine)
 
 
-def register(c, username, notify=True):
+def verify_token_from(msg):
+    m = re.search(r"/#/verify/([A-Za-z0-9_-]+)", body_text(msg))
+    assert m, body_text(msg)
+    return m.group(1)
+
+
+def register(c, username, notify=True, verified=True):
     r = c.post("/auth/register", json={"username": username, "display_name": username.title(),
                                         "email": f"{username}@example.com", "password": "secreto123"})
     h = {"Authorization": "Bearer " + r.json()["access_token"]}
+    if verified:
+        msg = [m for m in mailer.OUTBOX if m["To"] == f"{username}@example.com"][-1]
+        assert c.post("/auth/verify-email", json={"token": verify_token_from(msg)}).status_code == 200
     if not notify:
         c.patch("/me", headers=h, json={"notify_email": False})
+    mailer.OUTBOX.clear()
     return h
 
 
@@ -167,16 +177,23 @@ def test_smtp_failure_does_not_break_request(client, monkeypatch):
     assert client.post("/auth/forgot", json={"email": "ana@example.com"}).status_code == 202
 
 
+def _signup(c, username):
+    return c.post("/auth/register", json={"username": username, "display_name": username.title(),
+                                           "email": f"{username}@example.com", "password": "secreto123"})
+
+
 def test_admin_signup_notification(client, monkeypatch):
     monkeypatch.setattr(notifications, "ADMIN_EMAILS", ["admin1@example.com", "admin2@example.com"])
-    register(client, "ana")
-    assert sorted(m["To"] for m in mailer.OUTBOX) == ["admin1@example.com", "admin2@example.com"]
-    text = body_text(mailer.OUTBOX[0])
+    _signup(client, "ana")
+    admin = [m for m in mailer.OUTBOX if m["To"].startswith("admin")]
+    assert sorted(m["To"] for m in admin) == ["admin1@example.com", "admin2@example.com"]
+    text = body_text(admin[0])
     assert "@ana" in text and "ana@example.com" in text and "1 usuario en total" in text
-    assert "(@ana)" in mailer.OUTBOX[0]["Subject"]
+    assert "(@ana)" in admin[0]["Subject"]
     mailer.OUTBOX.clear()
-    register(client, "beto")
-    assert "2 usuarios en total" in body_text(mailer.OUTBOX[0])
+    _signup(client, "beto")
+    admin = [m for m in mailer.OUTBOX if m["To"].startswith("admin")]
+    assert "2 usuarios en total" in body_text(admin[0])
 
     # registro fallido (duplicado): no avisa
     mailer.OUTBOX.clear()
@@ -187,5 +204,82 @@ def test_admin_signup_notification(client, monkeypatch):
 
 def test_admin_notification_disabled_by_default(client, monkeypatch):
     monkeypatch.setattr(notifications, "ADMIN_EMAILS", [])
-    register(client, "ana")
-    assert mailer.OUTBOX == []
+    _signup(client, "ana")
+    assert [m["To"] for m in mailer.OUTBOX] == ["ana@example.com"]  # solo la confirmacion
+
+
+# ---------- confirmar mail ----------
+
+def test_verification_flow(client):
+    r = _signup(client, "ana")
+    h = {"Authorization": "Bearer " + r.json()["access_token"]}
+    assert [m["To"] for m in mailer.OUTBOX] == ["ana@example.com"]
+    msg = mailer.OUTBOX[0]
+    assert "Confirm" in msg["Subject"]
+    token = verify_token_from(msg)
+
+    assert client.get("/me", headers=h).json()["email_verified"] is False
+    assert "email_verified_at" not in client.get("/me", headers=h).json()
+
+    r = client.post("/auth/verify-email", json={"token": token})
+    assert r.status_code == 200 and r.json()["username"] == "ana"
+    assert client.get("/me", headers=h).json()["email_verified"] is True
+
+    # un solo uso
+    assert client.post("/auth/verify-email", json={"token": token}).status_code == 400
+    assert client.post("/auth/verify-email", json={"token": "x" * 43}).status_code == 400
+
+    # ya confirmado: reenviar no manda nada
+    mailer.OUTBOX.clear()
+    r = client.post("/me/resend-verification", headers=h)
+    assert r.status_code == 202 and mailer.OUTBOX == []
+
+
+def test_resend_and_expiry(client, monkeypatch):
+    h = {"Authorization": "Bearer " + _signup(client, "ana").json()["access_token"]}
+    old = verify_token_from(mailer.OUTBOX[0])
+    mailer.OUTBOX.clear()
+    for _ in range(3):
+        assert client.post("/me/resend-verification", headers=h).status_code == 202
+    assert len(mailer.OUTBOX) == 3
+    assert client.post("/me/resend-verification", headers=h).status_code == 429
+    assert client.post("/me/resend-verification").status_code == 401
+
+    new = verify_token_from(mailer.OUTBOX[-1])
+    real_now = notifications.now_utc()
+    monkeypatch.setattr(notifications, "now_utc", lambda: real_now + timedelta(hours=49))
+    assert client.post("/auth/verify-email", json={"token": new}).status_code == 400
+    monkeypatch.setattr(notifications, "now_utc", lambda: real_now)
+    # cualquiera de los vigentes sirve; usar uno invalida el resto
+    assert client.post("/auth/verify-email", json={"token": old}).status_code == 200
+    assert client.post("/auth/verify-email", json={"token": new}).status_code == 400
+
+
+def test_unverified_gets_no_automatic_notices(client):
+    hs = {"ana": register(client, "ana"), "beto": register(client, "beto"),
+          "caro": register(client, "caro", verified=False)}
+    g = client.post("/groups", headers=hs["ana"], json={"name": "Familia"}).json()
+    for n in ("beto", "caro"):
+        client.post(f"/invites/{g['invite_code']}/join", headers=hs[n])
+    mailer.OUTBOX.clear()
+    client.post(f"/groups/{g['id']}/draw", headers=hs["ana"])
+    assert sorted(m["To"] for m in mailer.OUTBOX) == ["ana@example.com", "beto@example.com"]
+
+    # recuperar clave si llega aunque no este confirmado
+    mailer.OUTBOX.clear()
+    client.post("/auth/forgot", json={"email": "caro@example.com"})
+    assert [m["To"] for m in mailer.OUTBOX] == ["caro@example.com"]
+
+
+def test_existing_users_backfilled_as_verified():
+    from sqlalchemy import inspect, text
+    from app.main import ensure_columns
+    Base.metadata.drop_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(30), created_at TIMESTAMP)"))
+        conn.execute(text("INSERT INTO users (id, username, created_at) VALUES (1, 'viejo', '2026-12-01 10:00:00')"))
+    ensure_columns()
+    with engine.begin() as conn:
+        v = conn.execute(text("SELECT email_verified_at FROM users WHERE id = 1")).scalar()
+        conn.execute(text("DROP TABLE users"))
+    assert v is not None

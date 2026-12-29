@@ -107,6 +107,8 @@ async function run(fn, okMsg) {
 function logout() {
   token = null;
   me = null;
+  const vb = document.getElementById("verifyBanner");
+  if (vb) vb.classList.add("hidden");
   localStorage.removeItem("token");
   location.hash = "#/login";
 }
@@ -224,6 +226,7 @@ function renderAuth(mode) {
       const res = await api(isLogin ? "/auth/login" : "/auth/register", { method: "POST", body: data });
       token = res.access_token;
       localStorage.setItem("token", token);
+      if (!isLogin) toast("\u00a1Listo! Te mandamos un mail para confirmar tu cuenta.");
       await afterLogin();
     } catch (e) {
       toast(e.message, true);
@@ -1066,7 +1069,31 @@ async function renderInvite(code) {
   });
 }
 
+function updateVerifyBanner() {
+  const el = document.getElementById("verifyBanner");
+  if (!me || me.email_verified) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <span>Confirm\u00e1 tu mail: te mandamos un link a <b>${esc(me.email)}</b>. Revis\u00e1 tambi\u00e9n spam.</span>
+    <button type="button" class="secondary" id="resendVerify">Reenviar mail</button>`;
+  document.getElementById("resendVerify").addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api("/me/resend-verification", { method: "POST" });
+      toast(r.detail);
+    } catch (e) {
+      toast(e.message, true);
+      ev.target.disabled = false;
+    }
+  });
+}
+
 function updateTopbar(page) {
+  updateVerifyBanner();
   document.getElementById("topbar").classList.remove("hidden");
   document.getElementById("whoami").textContent = "@" + me.username;
   document.getElementById("meAvatar").innerHTML = avatarHtml(me, 28);
@@ -1145,6 +1172,30 @@ function renderReset(resetToken) {
   });
 }
 
+// ---------- confirmar mail ----------
+
+async function renderVerify(verifyToken) {
+  view.innerHTML = `<div class="auth card"><h1>Confirmando tu mail...</h1></div>`;
+  try {
+    await api("/auth/verify-email", { method: "POST", body: { token: verifyToken } });
+    history.replaceState(null, "", location.pathname + "#/verified");
+    if (me) me.email_verified = true;
+    view.innerHTML = `
+      <div class="auth card">
+        <h1>\u00a1Mail confirmado!</h1>
+        <p class="sub" style="text-align:center">Ya te pueden llegar los avisos del amigo invisible y de tus reservas.</p>
+        <a class="button" href="#/${me ? "mine" : "login"}" style="display:block;text-align:center">${me ? "Ir a mi lista" : "Entrar"}</a>
+      </div>`;
+  } catch (e) {
+    view.innerHTML = `
+      <div class="auth card">
+        <h1>No pudimos confirmar tu mail</h1>
+        <p class="sub" style="text-align:center">${esc(e.message)}</p>
+        <a class="button" href="#/${me ? "mine" : "login"}" style="display:block;text-align:center">${me ? "Ir a mi lista y pedir otro" : "Entrar"}</a>
+      </div>`;
+  }
+}
+
 // ---------- router ----------
 
 async function route() {
@@ -1182,6 +1233,13 @@ async function route() {
     renderForgot();
     return;
   }
+  if (page === "verify" && parts[1]) {
+    if (token && !me) await loadMe();
+    document.getElementById("topbar").classList.add("hidden");
+    document.getElementById("verifyBanner").classList.add("hidden");
+    await renderVerify(decodeURIComponent(parts[1]));
+    return;
+  }
   if (page === "reset" && parts[1]) {
     document.getElementById("topbar").classList.add("hidden");
     renderReset(decodeURIComponent(parts[1]));
@@ -1203,6 +1261,7 @@ async function route() {
     if (page === "following") await renderFollowing();
     else if (page === "reservations") await renderReservations();
     else if (page === "profile") await renderProfile();
+    else if (page === "verified") location.replace("#/mine");
     else if (page === "u" && parts[1]) await renderUser(decodeURIComponent(parts[1]), params);
     else if (page === "groups") await renderGroups();
     else if (page === "g" && parts[1]) await renderGroup(Number(parts[1]));

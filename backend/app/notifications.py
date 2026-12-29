@@ -11,12 +11,13 @@ from sqlalchemy.orm import Session
 
 from . import mailer
 from .db import SessionLocal
-from .models import Assignment, Group, PasswordReset, Reservation, User, Wish
+from .models import Assignment, EmailVerification, Group, PasswordReset, Reservation, User, Wish
 
 log = logging.getLogger("notifications")
 
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 RESET_TTL = timedelta(hours=1)
+VERIFY_TTL = timedelta(hours=48)
 REMINDER_BEFORE = timedelta(hours=int(os.getenv("REMINDER_HOURS_BEFORE", "24") or 24))
 REMINDER_INTERVAL = int(os.getenv("REMINDER_INTERVAL_SECONDS", "900") or 900)
 # Mails de administradores (separados por coma) que reciben un aviso por cada registro
@@ -85,6 +86,53 @@ def consume_reset_token(db: Session, token: str) -> User | None:
     return user
 
 
+# ---------- confirmar mail ----------
+
+def create_verification_token(db: Session, user: User) -> str:
+    token = secrets.token_urlsafe(32)
+    db.add(EmailVerification(user_id=user.id, token_hash=_hash(token), expires_at=now_utc() + VERIFY_TTL))
+    db.commit()
+    return token
+
+
+def send_verification_email(user: User, token: str, base: str | None = None) -> None:
+    url = app_url(f"/#/verify/{token}", base)
+    msg = mailer.build(
+        to=user.email,
+        subject="Confirm\u00e1 tu mail en Concedido",
+        title="Confirm\u00e1 tu mail",
+        paragraphs_text=[
+            f"Hola {user.display_name.strip()}, \u00a1bienvenido/a a Concedido!",
+            f"Para terminar de crear tu cuenta @{user.username}, confirm\u00e1 que este mail es tuyo. "
+            "As\u00ed te pueden llegar los avisos del amigo invisible y de tus reservas.",
+            "El link vence en 48 horas.",
+            "Si no creaste esta cuenta, ignor\u00e1 este mail.",
+        ],
+        button=("Confirmar mi mail", url),
+    )
+    mailer.send_async(msg)
+
+
+def consume_verification_token(db: Session, token: str) -> User | None:
+    v = db.scalar(select(EmailVerification).where(EmailVerification.token_hash == _hash(token)).with_for_update())
+    if v is None or v.used_at is not None or as_utc(v.expires_at) <= now_utc():
+        return None
+    user = db.get(User, v.user_id)
+    if user is None:
+        return None
+    db.execute(
+        update(EmailVerification)
+        .where(EmailVerification.user_id == user.id, EmailVerification.used_at.is_(None))
+        .values(used_at=now_utc())
+    )
+    return user
+
+
+def can_notify(user: User) -> bool:
+    """Avisos automaticos solo a mails confirmados que no los apagaron."""
+    return user.notify_email and user.email_verified_at is not None
+
+
 # ---------- avisos a administradores ----------
 
 def notify_admins_signup(user: User, total_users: int) -> int:
@@ -123,7 +171,7 @@ def notify_draw(db: Session, group: Group) -> int:
     sent = 0
     for giver_id, receiver_id in pairs:
         giver, receiver = users.get(giver_id), users.get(receiver_id)
-        if giver is None or receiver is None or not giver.notify_email:
+        if giver is None or receiver is None or not can_notify(giver):
             continue
         details = []
         if group.budget_max is not None:
@@ -169,7 +217,7 @@ def send_expiring_reminders(db: Session) -> int:
         wish = r.wish
         owner = db.get(User, wish.owner_id) if wish else None
         r.reminder_sent_at = now
-        if reserver is None or owner is None or not reserver.notify_email:
+        if reserver is None or owner is None or not can_notify(reserver):
             continue
         hours = max(1, int((exp - now).total_seconds() // 3600))
         msg = mailer.build(
