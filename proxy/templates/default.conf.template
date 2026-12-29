@@ -3,6 +3,9 @@
 
 # Limite por IP para login/registro: 20 pedidos por minuto, con rafaga de 10.
 # La app ademas cuenta intentos fallidos (ver backend/app/ratelimit.py).
+# GeoIP: define $geo_allowed (ver geoip-update y GEOIP_ALLOW_COUNTRIES)
+include /etc/nginx/geoip/geo.conf;
+
 limit_req_zone $binary_remote_addr zone=auth:10m rate=20r/m;
 limit_req_status 429;
 limit_req_log_level warn;
@@ -18,6 +21,9 @@ server {
     }
 
     location / {
+        if ($geo_allowed = 0) {
+            return 403;
+        }
         return 301 https://$host:${HTTPS_PUBLIC_PORT}$request_uri;
     }
 }
@@ -42,6 +48,18 @@ server {
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 
     client_max_body_size 10m;
+
+    # GeoIP: fuera de los paises permitidos se muestra una pagina y nada mas
+    if ($geo_allowed = 0) {
+        return 403;
+    }
+    error_page 403 @geo_blocked;
+    location @geo_blocked {
+        root /etc/nginx/geoip-page;
+        rewrite ^ /geo-blocked.html break;
+        default_type text/html;
+        add_header Cache-Control "no-store" always;
+    }
 
     # 429 del limite de nginx en JSON, como los errores de la API
     error_page 429 = @too_many;

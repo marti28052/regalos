@@ -60,12 +60,17 @@ services:
       DOMAIN: ${DOMAIN:-regalos.local}
       DOMAIN_ALIASES: ${DOMAIN_ALIASES:-}
       HTTPS_PUBLIC_PORT: ${HTTPS_PUBLIC_PORT:-443}
+      GEOIP_ALLOW_COUNTRIES: ${GEOIP_ALLOW_COUNTRIES:-}
+      GEOIP_ALLOW_IPS: ${GEOIP_ALLOW_IPS:-}
+      REAL_IP_FROM: ${REAL_IP_FROM:-}
+      REAL_IP_HEADER: ${REAL_IP_HEADER:-X-Forwarded-For}
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
     volumes:
       - letsencrypt:/etc/letsencrypt:ro
       - certbot-www:/var/www/certbot:ro
+      - geoip:/var/lib/geoip
     depends_on:
       - frontend
 
@@ -97,3 +102,4 @@ volumes:
   uploads:
   letsencrypt:
   certbot-www:
+  geoip:

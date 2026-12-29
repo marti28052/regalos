@@ -241,6 +241,35 @@ solo proceso de uvicorn.
 El proxy pisa `X-Forwarded-For` con la IP real de quien se conecta, asi que no se puede
 falsear la IP para esquivar los limites.
 
+## GeoIP (filtro por pais)
+
+Lo hace el proxy nginx con el modulo `geo` (viene con nginx, sin MaxMind ni licencias),
+asi funciona igual en casa, en AWS o en Azure.
+
+```
+GEOIP_ALLOW_COUNTRIES=ar          # o "ar uy cl"
+GEOIP_ALLOW_IPS=203.0.113.7       # excepciones
+```
+
+- Las listas por pais se bajan de ipdeny.com (IPv4 e IPv6) al arrancar y una vez por dia,
+  y se guardan en el volumen `geoip`. Si la descarga falla se usa la ultima buena; si nunca
+  hubo una, el filtro queda apagado (falla abierto) en vez de dejar el sitio caido.
+- Desde otro pais se ve una pagina simple (403). La red local y docker siempre pasan.
+- El puerto 80 deja pasar siempre `/.well-known/acme-challenge/`: Let's Encrypt valida
+  desde varios paises y si no, no renueva el certificado.
+- Ver que quedo cargado: `docker compose exec proxy head -3 /etc/nginx/geoip/geo.conf`
+  y `docker compose exec proxy grep -c " 1;" /etc/nginx/geoip/geo.conf`.
+- Forzar actualizacion: `docker compose exec proxy sh -c 'geoip-update && nginx -s reload'`.
+
+**Detras de un balanceador** (AWS ALB, Azure Application Gateway, Cloudflare con nube
+naranja) la conexion llega desde el balanceador, no del visitante. Para que GeoIP y los
+limites de intentos sigan viendo la IP real:
+
+```
+REAL_IP_FROM=10.0.0.0/16          # rangos del balanceador
+REAL_IP_HEADER=X-Forwarded-For    # con Cloudflare: CF-Connecting-IP
+```
+
 ## Mails
 
 La app manda:
