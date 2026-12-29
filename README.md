@@ -254,7 +254,12 @@ GEOIP_ALLOW_IPS=203.0.113.7       # excepciones
 - Las listas por pais se bajan de ipdeny.com (IPv4 e IPv6) al arrancar y una vez por dia,
   y se guardan en el volumen `geoip`. Si la descarga falla se usa la ultima buena; si nunca
   hubo una, el filtro queda apagado (falla abierto) en vez de dejar el sitio caido.
-- Desde otro pais se ve una pagina simple (403). La red local y docker siempre pasan.
+- Desde otro pais se ve una pagina simple (403); los pedidos a `/api/` reciben el mismo
+  mensaje en JSON. La red local y docker siempre pasan.
+- **Relay privado de iCloud**: los iPhone con iCloud+ salen por IPs de Cloudflare/Akamai
+  que ipdeny marca como de EE.UU. Con `GEOIP_APPLE_RELAY=1` (por defecto) se suman las IPs
+  que Apple publica para los paises permitidos (mask-api.icloud.com/egress-ip-ranges.csv).
+  Una VPN comun de otro pais sigue bloqueada.
 - El puerto 80 deja pasar siempre `/.well-known/acme-challenge/`: Let's Encrypt valida
   desde varios paises y si no, no renueva el certificado.
 - Ver que quedo cargado: `docker compose exec proxy head -3 /etc/nginx/geoip/geo.conf`

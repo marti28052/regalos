@@ -6,6 +6,9 @@
 #                          Vacio = GeoIP apagado (pasa todo el mundo).
 #   GEOIP_ALLOW_IPS        IPs/rangos extra permitidos, ej: "203.0.113.7 198.51.100.0/24"
 #   GEOIP_SOURCE_V4/_V6    de donde bajar las listas (por defecto ipdeny.com)
+#   GEOIP_APPLE_RELAY      1 (por defecto) = sumar las IPs de salida del Relay privado
+#                          de iCloud que Apple asigna a esos paises (salen por Cloudflare,
+#                          Akamai, etc. y ipdeny las marca como de otro pais)
 #
 # Las listas bajadas se guardan en /var/lib/geoip (volumen). Si la descarga falla
 # se usa la ultima buena; si no hay ninguna, NO se bloquea (falla abierto) para
@@ -18,6 +21,8 @@ CACHE=/var/lib/geoip
 SRC4="${GEOIP_SOURCE_V4:-https://www.ipdeny.com/ipblocks/data/aggregated}"
 SRC6="${GEOIP_SOURCE_V6:-https://www.ipdeny.com/ipv6/ipaddresses/aggregated}"
 MIN="${GEOIP_MIN_RANGES:-50}"
+APPLE="${GEOIP_APPLE_RELAY:-1}"
+APPLE_URL="${GEOIP_APPLE_RELAY_URL:-https://mask-api.icloud.com/egress-ip-ranges.csv}"
 COUNTRIES=$(printf '%s' "${GEOIP_ALLOW_COUNTRIES:-}" | tr 'A-Z,' 'a-z ')
 COUNTRIES=$(echo $COUNTRIES)
 EXTRA=$(printf '%s' "${GEOIP_ALLOW_IPS:-}" | tr ',' ' ')
@@ -82,6 +87,23 @@ for cc in $COUNTRIES; do
     fi
 done
 
+# Relay privado de iCloud: CSV "prefijo,PAIS,region,ciudad,"
+if [ "$APPLE" = "1" ]; then
+    if curl -fsS --max-time 120 "$APPLE_URL" -o "$TMP.apple" 2>/dev/null; then
+        CCS=$(echo "$COUNTRIES" | tr 'a-z' 'A-Z')
+        awk -F, -v ccs=" $CCS " 'index(ccs, " " $2 " ") && $1 ~ /^[0-9a-fA-F.:]+\/[0-9]+$/ {print $1}' "$TMP.apple" > "$TMP.relay" || true
+        n=$(wc -l < "$TMP.relay")
+        if [ "$n" -gt 0 ]; then
+            mv "$TMP.relay" "$CACHE/apple-relay.zone"
+            echo "geoip: relay de iCloud: $n rangos"
+        else
+            echo "geoip: relay de iCloud: lista vacia, se usa la anterior" >&2
+        fi
+    else
+        echo "geoip: no se pudo bajar la lista del relay de iCloud, se usa la anterior" >&2
+    fi
+fi
+
 {
     echo "# Generado por geoip-update el $(date -u '+%Y-%m-%d %H:%M UTC'). No editar a mano."
     echo "# Paises permitidos: $COUNTRIES"
@@ -100,6 +122,10 @@ done
         sed 's/^/    /; s/$/ 1;/' "$CACHE/$cc-v4.zone"
         [ -s "$CACHE/$cc-v6.zone" ] && sed 's/^/    /; s/$/ 1;/' "$CACHE/$cc-v6.zone"
     done
+    if [ "$APPLE" = "1" ] && [ -s "$CACHE/apple-relay.zone" ]; then
+        echo "    # relay privado de iCloud ($COUNTRIES)"
+        sed 's/^/    /; s/$/ 1;/' "$CACHE/apple-relay.zone"
+    fi
     echo '}'
 } > "$TMP"
 mv "$TMP" "$OUT"
