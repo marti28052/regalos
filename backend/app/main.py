@@ -153,6 +153,8 @@ def register(data: schemas.RegisterIn, request: Request, db: Session = Depends(g
     except IntegrityError:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "El usuario o email ya existe")
+    total = db.scalar(select(func.count()).select_from(User)) or 0
+    notifications.notify_admins_signup(user, total)
     return schemas.TokenOut(access_token=create_token(user.id))
 
 

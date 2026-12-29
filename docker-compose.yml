@@ -37,6 +37,7 @@ services:
       SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
       MAIL_FROM: ${MAIL_FROM:-Concedido <no-reply@localhost>}
       REMINDER_HOURS_BEFORE: ${REMINDER_HOURS_BEFORE:-24}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
     volumes:
       - uploads:/data/uploads
     depends_on:

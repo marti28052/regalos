@@ -19,6 +19,8 @@ PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 RESET_TTL = timedelta(hours=1)
 REMINDER_BEFORE = timedelta(hours=int(os.getenv("REMINDER_HOURS_BEFORE", "24") or 24))
 REMINDER_INTERVAL = int(os.getenv("REMINDER_INTERVAL_SECONDS", "900") or 900)
+# Mails de administradores (separados por coma) que reciben un aviso por cada registro
+ADMIN_EMAILS = [e.strip() for e in os.getenv("ADMIN_EMAILS", "").split(",") if "@" in e]
 
 
 def now_utc() -> datetime:
@@ -81,6 +83,33 @@ def consume_reset_token(db: Session, token: str) -> User | None:
         .values(used_at=now_utc())
     )
     return user
+
+
+# ---------- avisos a administradores ----------
+
+def notify_admins_signup(user: User, total_users: int) -> int:
+    if not ADMIN_EMAILS:
+        return 0
+    when = now_utc().astimezone(timezone(timedelta(hours=-3))).strftime("%d/%m/%Y %H:%M")
+    privacy = "p\u00fablica" if user.list_public else "solo usuarios registrados"
+    for admin in ADMIN_EMAILS:
+        msg = mailer.build(
+            to=admin,
+            subject=f"Nuevo usuario en Concedido: {user.display_name.strip()} (@{user.username})",
+            title="Se registr\u00f3 alguien nuevo",
+            paragraphs_text=[
+                f"Nombre: {user.display_name.strip()}",
+                f"Usuario: @{user.username}",
+                f"Mail: {user.email}",
+                f"Lista: {privacy}",
+                f"Fecha: {when} (hora de Argentina)",
+                f"Ya son {total_users} usuario{'s' if total_users != 1 else ''} en total.",
+            ],
+            button=("Ver su lista", app_url(f"/#/u/{user.username}")),
+            footer="Recib\u00eds este aviso porque tu mail est\u00e1 en ADMIN_EMAILS.",
+        )
+        mailer.send_async(msg)
+    return len(ADMIN_EMAILS)
 
 
 # ---------- amigo invisible ----------

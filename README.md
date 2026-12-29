@@ -251,6 +251,9 @@ La app manda:
 - **Reserva por vencer**: 24 h antes (configurable con `REMINDER_HOURS_BEFORE`), un recordatorio a
   quien reservo. Lo revisa una tarea interna del backend cada 15 minutos, y no se repite.
 
+- **Aviso a administradores**: por cada usuario nuevo, un mail a cada direccion de `ADMIN_EMAILS`
+  (nombre, usuario, mail, privacidad de la lista y total de usuarios).
+
 Los avisos (sorteo y reserva) se pueden apagar en Mi perfil. Si el servidor SMTP falla, el pedido
 no se rompe: el error queda en el log del backend.
 

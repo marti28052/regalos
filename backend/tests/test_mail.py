@@ -165,3 +165,27 @@ def test_smtp_failure_does_not_break_request(client, monkeypatch):
     monkeypatch.setattr(mailer, "SMTP_PORT", 1)  # nada escucha ahi
     monkeypatch.setattr(mailer, "send_async", mailer.send)  # sincrono para el test
     assert client.post("/auth/forgot", json={"email": "ana@example.com"}).status_code == 202
+
+
+def test_admin_signup_notification(client, monkeypatch):
+    monkeypatch.setattr(notifications, "ADMIN_EMAILS", ["admin1@example.com", "admin2@example.com"])
+    register(client, "ana")
+    assert sorted(m["To"] for m in mailer.OUTBOX) == ["admin1@example.com", "admin2@example.com"]
+    text = body_text(mailer.OUTBOX[0])
+    assert "@ana" in text and "ana@example.com" in text and "1 usuario en total" in text
+    assert "(@ana)" in mailer.OUTBOX[0]["Subject"]
+    mailer.OUTBOX.clear()
+    register(client, "beto")
+    assert "2 usuarios en total" in body_text(mailer.OUTBOX[0])
+
+    # registro fallido (duplicado): no avisa
+    mailer.OUTBOX.clear()
+    r = client.post("/auth/register", json={"username": "ana", "display_name": "x",
+                                            "email": "otro@example.com", "password": "secreto123"})
+    assert r.status_code == 409 and mailer.OUTBOX == []
+
+
+def test_admin_notification_disabled_by_default(client, monkeypatch):
+    monkeypatch.setattr(notifications, "ADMIN_EMAILS", [])
+    register(client, "ana")
+    assert mailer.OUTBOX == []
