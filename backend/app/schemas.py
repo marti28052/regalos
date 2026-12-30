@@ -133,6 +133,18 @@ class WishUpdate(BaseModel):
     priority: Optional[int] = Field(default=None, ge=1, le=3)
 
 
+class WishImageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    filename: str = Field(exclude=True)
+
+    @computed_field
+    @property
+    def url(self) -> Optional[str]:
+        return build_image_url(self.filename)
+
+
 class WishOwnOut(BaseModel):
     """Vista del duenio: no muestra reservas para no arruinar la sorpresa."""
 
@@ -145,7 +157,9 @@ class WishOwnOut(BaseModel):
     price_estimate: Optional[float]
     priority: int
     created_at: datetime
+    archived_at: Optional[datetime] = None
     image_filename: Optional[str] = Field(default=None, exclude=True)
+    images: list[WishImageOut] = []
 
     @computed_field
     @property
@@ -165,10 +179,16 @@ class ReserveIn(BaseModel):
     days: Optional[int] = Field(default=None, ge=1, le=30)
 
 
+class WishOrderIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
 class MyReservationOut(BaseModel):
     reservation_id: int
     status: Literal["active", "gifted"]
     expires_at: datetime
+    # el duenio lo saco de su lista despues de que lo compraste
+    wish_removed: bool = False
     wish: WishOwnOut
     owner: UserOut
 

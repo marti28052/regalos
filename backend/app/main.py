@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from . import usernames, images, linkpreview, notifications, ogcard, ratelimit, schemas
 from .auth import create_token, current_user, hash_password, verify_password
 from .db import Base, engine, get_db
-from .models import Follow, Reservation, User, Wish
+from .models import WishImage, Follow, Reservation, User, Wish
 
 RESERVATION_DAYS = int(os.getenv("RESERVATION_DAYS", "7"))
 HOLDING = ("active", "gifted")  # estados de reserva que bloquean el deseo
@@ -34,13 +34,35 @@ NEW_COLUMNS = [
     ("users", "account_private", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("users", "share_token", "VARCHAR(64)"),
     ("follows", "status", "VARCHAR(10) NOT NULL DEFAULT 'accepted'"),
+    ("wishes", "archived_at", "TIMESTAMP WITH TIME ZONE"),
+    ("wishes", "position", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 # Al agregar estas columnas a una base existente, se completan los datos viejos.
 # Los usuarios que ya existian antes de la confirmacion de mail quedan como confirmados.
 BACKFILL = {
     ("users", "email_verified_at"): "UPDATE users SET email_verified_at = {created_or_now}",
+    # el orden manual arranca igual al que se veia antes (prioridad, despues lo mas nuevo)
+    ("wishes", "position"): (
+        "UPDATE wishes SET position = (SELECT rn FROM (SELECT id, ROW_NUMBER() OVER "
+        "(PARTITION BY owner_id ORDER BY priority, created_at DESC, id DESC) AS rn FROM wishes) t "
+        "WHERE t.id = wishes.id)"
+    ),
 }
+
+# columnas que tiene que tener la tabla para poder correr el BACKFILL
+BACKFILL_NEEDS = {("wishes", "position"): {"owner_id", "priority", "created_at"}}
+
+
+def backfill_wish_images() -> None:
+    """La foto unica de antes pasa a ser la primera de la galeria (idempotente)."""
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO wish_images (wish_id, filename, position, created_at) "
+            "SELECT w.id, w.image_filename, 0, CURRENT_TIMESTAMP FROM wishes w "
+            "WHERE w.image_filename IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM wish_images i WHERE i.wish_id = w.id)"
+        ))
 
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 USERNAME_RE = re.compile(r"^[a-z0-9_.-]{3,30}$")
@@ -58,7 +80,9 @@ def ensure_columns() -> None:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}"))
                 if (table, column) in BACKFILL:
                     source = "created_at" if "created_at" in cols else "CURRENT_TIMESTAMP"
-                    conn.execute(text(BACKFILL[(table, column)].format(created_or_now=source)))
+                    needs = BACKFILL_NEEDS.get((table, column), set())
+                    if needs <= cols:
+                        conn.execute(text(BACKFILL[(table, column)].format(created_or_now=source)))
 
 
 @asynccontextmanager
@@ -66,6 +90,7 @@ async def lifespan(app: FastAPI):
     # MVP: crea las tablas si no existen. Para cambios de esquema, pasar a Alembic.
     Base.metadata.create_all(bind=engine)
     ensure_columns()
+    backfill_wish_images()
     images.ensure_upload_dir()
     stop_scheduler = notifications.start_scheduler()
     yield
@@ -158,9 +183,9 @@ def ensure_share_token(db: Session, user: User) -> str:
     return user.share_token
 
 
-def get_own_wish(db: Session, wish_id: int, user: User) -> Wish:
+def get_own_wish(db: Session, wish_id: int, user: User, statuses: tuple[str, ...] = ("active",)) -> Wish:
     wish = db.get(Wish, wish_id)
-    if wish is None or wish.owner_id != user.id or wish.status != "active":
+    if wish is None or wish.owner_id != user.id or wish.status not in statuses:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Deseo no encontrado")
     return wish
 
@@ -449,22 +474,87 @@ def delete_avatar(user: User = Depends(current_user), db: Session = Depends(get_
 
 # ---------- mi lista ----------
 
+MAX_IMAGES = 6
+WISH_ORDER = (Wish.position, Wish.created_at.desc(), Wish.id.desc())
+
+
+def sync_cover(wish: Wish) -> None:
+    """La portada (image_filename) es siempre la primera foto."""
+    for i, img in enumerate(wish.images):
+        img.position = i
+    wish.image_filename = wish.images[0].filename if wish.images else None
+
+
+def add_wish_image(db: Session, wish: Wish, content: bytes, as_cover: bool = False) -> None:
+    if len(wish.images) >= MAX_IMAGES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Hasta {MAX_IMAGES} fotos por deseo")
+    img = WishImage(filename=images.save_image(content))
+    if as_cover:
+        wish.images.insert(0, img)
+    else:
+        wish.images.append(img)
+    sync_cover(wish)
+    db.commit()
+    db.refresh(wish)
+
+
+def drop_reservations(db: Session, wish: Wish, request: Request) -> None:
+    """El duenio saca un deseo: se liberan las reservas sin comprar y se avisa a quien reservo."""
+    rows = db.scalars(
+        select(Reservation).where(Reservation.wish_id == wish.id, Reservation.status.in_(HOLDING))
+    ).all()
+    base = None if notifications.PUBLIC_BASE_URL else base_url(request)
+    for r in rows:
+        if r.status == "active" and as_utc(r.expires_at) <= now_utc():
+            r.status = "expired"
+            continue
+        reserver = db.get(User, r.reserver_id)
+        bought = r.status == "gifted"
+        if not bought:
+            r.status = "released"
+        if reserver is not None:
+            notifications.send_wish_removed_notice(reserver, wish.owner, wish.title, bought, base=base)
+
+
 @app.get("/wishes/mine", response_model=list[schemas.WishOwnOut])
 def my_wishes(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return db.scalars(
-        select(Wish)
-        .where(Wish.owner_id == user.id, Wish.status == "active")
-        .order_by(Wish.priority, Wish.created_at.desc())
+        select(Wish).where(Wish.owner_id == user.id, Wish.status == "active").order_by(*WISH_ORDER)
+    ).all()
+
+
+@app.get("/wishes/archived", response_model=list[schemas.WishOwnOut])
+def my_archived(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return db.scalars(
+        select(Wish).where(Wish.owner_id == user.id, Wish.status == "archived")
+        .order_by(Wish.archived_at.desc())
     ).all()
 
 
 @app.post("/wishes", response_model=schemas.WishOwnOut, status_code=201)
 def create_wish(data: schemas.WishIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    wish = Wish(owner_id=user.id, **data.model_dump())
+    top = db.scalar(select(func.min(Wish.position)).where(Wish.owner_id == user.id, Wish.status == "active"))
+    wish = Wish(owner_id=user.id, position=(top - 1) if top is not None else 0, **data.model_dump())
     db.add(wish)
     db.commit()
     db.refresh(wish)
     return wish
+
+
+@app.put("/wishes/order", status_code=204)
+def reorder_wishes(data: schemas.WishOrderIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Recibe los ids de mi lista en el orden nuevo."""
+    mine = {w.id: w for w in db.scalars(
+        select(Wish).where(Wish.owner_id == user.id, Wish.status == "active")
+    ).all()}
+    if len(set(data.ids)) != len(data.ids) or not set(data.ids) <= set(mine):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "La lista cambio, recarga la pagina")
+    # los que no vinieron (cargados en otra pestania) quedan al final, en su orden
+    rest = [w.id for w in sorted(mine.values(), key=lambda w: (w.position, -w.id)) if w.id not in set(data.ids)]
+    for i, wid in enumerate(list(data.ids) + rest):
+        mine[wid].position = i
+    db.commit()
+    return Response(status_code=204)
 
 
 @app.patch("/wishes/{wish_id}", response_model=schemas.WishOwnOut)
@@ -479,16 +569,93 @@ def update_wish(
     return wish
 
 
-@app.delete("/wishes/{wish_id}", status_code=204)
-def delete_wish(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+@app.post("/wishes/{wish_id}/archive", status_code=204)
+def archive_wish(wish_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Ya no lo quiero: sale de la lista (se puede devolver) y se libera la reserva."""
     wish = get_own_wish(db, wish_id, user)
-    filename = wish.image_filename
-    db.delete(wish)
+    if wish.status != "active":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Ese deseo no est\u00e1 en tu lista")
+    drop_reservations(db, wish, request)
+    wish.status = "archived"
+    wish.archived_at = now_utc()
     db.commit()
-    images.delete_image(filename)
     return Response(status_code=204)
 
 
+@app.post("/wishes/{wish_id}/restore", response_model=schemas.WishOwnOut)
+def restore_wish(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    wish = get_own_wish(db, wish_id, user, ("archived",))
+    if wish.status != "archived":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Ese deseo no est\u00e1 archivado")
+    top = db.scalar(select(func.min(Wish.position)).where(Wish.owner_id == user.id, Wish.status == "active"))
+    wish.status = "active"
+    wish.archived_at = None
+    wish.position = (top - 1) if top is not None else 0
+    db.commit()
+    db.refresh(wish)
+    return wish
+
+
+@app.delete("/wishes/{wish_id}", status_code=204)
+def delete_wish(wish_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    wish = get_own_wish(db, wish_id, user, ("active", "archived"))
+    if wish.status == "active":
+        drop_reservations(db, wish, request)
+    files = [img.filename for img in wish.images]
+    if wish.image_filename and wish.image_filename not in files:
+        files.append(wish.image_filename)
+    db.delete(wish)
+    db.commit()
+    for f in files:
+        images.delete_image(f)
+    return Response(status_code=204)
+
+
+@app.post("/wishes/{wish_id}/images", response_model=schemas.WishOwnOut, status_code=201)
+async def add_image(
+    wish_id: int,
+    file: UploadFile = File(...),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Suma una foto al final (la primera de un deseo queda de portada)."""
+    wish = get_own_wish(db, wish_id, user)
+    if len(wish.images) >= MAX_IMAGES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Hasta {MAX_IMAGES} fotos por deseo")
+    content = images.process_image(await images.read_limited(file))
+    add_wish_image(db, wish, content)
+    return wish
+
+
+@app.delete("/wishes/{wish_id}/images/{image_id}", response_model=schemas.WishOwnOut)
+def remove_image(wish_id: int, image_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    wish = get_own_wish(db, wish_id, user)
+    img = next((i for i in wish.images if i.id == image_id), None)
+    if img is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Foto no encontrada")
+    wish.images.remove(img)
+    sync_cover(wish)
+    db.commit()
+    db.refresh(wish)
+    images.delete_image(img.filename)
+    return wish
+
+
+@app.post("/wishes/{wish_id}/images/{image_id}/cover", response_model=schemas.WishOwnOut)
+def set_cover(wish_id: int, image_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    wish = get_own_wish(db, wish_id, user)
+    img = next((i for i in wish.images if i.id == image_id), None)
+    if img is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Foto no encontrada")
+    wish.images.remove(img)
+    wish.images.insert(0, img)
+    sync_cover(wish)
+    db.commit()
+    db.refresh(wish)
+    return wish
+
+
+# Compatibilidad: subir "la foto" reemplaza la portada
 @app.post("/wishes/{wish_id}/image", response_model=schemas.WishOwnOut)
 async def upload_wish_image(
     wish_id: int,
@@ -497,24 +664,26 @@ async def upload_wish_image(
     db: Session = Depends(get_db),
 ):
     wish = get_own_wish(db, wish_id, user)
-    data = await images.read_limited(file)
-    content = images.process_image(data)
-    new_name = images.save_image(content)
-    old_name = wish.image_filename
-    wish.image_filename = new_name
-    db.commit()
-    db.refresh(wish)
-    images.delete_image(old_name)
+    content = images.process_image(await images.read_limited(file))
+    old = wish.images[0] if wish.images else None
+    if old is not None:
+        wish.images.remove(old)
+    add_wish_image(db, wish, content, as_cover=True)
+    if old is not None:
+        images.delete_image(old.filename)
     return wish
 
 
 @app.delete("/wishes/{wish_id}/image", status_code=204)
 def delete_wish_image(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Compatibilidad: borra la portada (la siguiente foto pasa a serlo)."""
     wish = get_own_wish(db, wish_id, user)
-    old_name = wish.image_filename
-    wish.image_filename = None
-    db.commit()
-    images.delete_image(old_name)
+    if wish.images:
+        img = wish.images[0]
+        wish.images.remove(img)
+        sync_cover(wish)
+        db.commit()
+        images.delete_image(img.filename)
     return Response(status_code=204)
 
 
@@ -653,7 +822,7 @@ def user_wishes(username: str, user: User = Depends(current_user), db: Session =
     wishes = db.scalars(
         select(Wish)
         .where(Wish.owner_id == target.id, Wish.status == "active")
-        .order_by(Wish.priority, Wish.created_at.desc())
+        .order_by(*WISH_ORDER)
     ).all()
     reservations = holding_reservations(db, [w.id for w in wishes])
     out = []
@@ -669,7 +838,7 @@ def user_wishes(username: str, user: User = Depends(current_user), db: Session =
         out.append(schemas.WishPublicOut(
             id=w.id, title=w.title, description=w.description, url=w.url,
             price_estimate=w.price_estimate, priority=w.priority, created_at=w.created_at,
-            image_filename=w.image_filename,
+            image_filename=w.image_filename, images=w.images,
             availability=availability, reserved_until=until,
         ))
     return out
@@ -721,13 +890,17 @@ def my_reservations(user: User = Depends(current_user), db: Session = Depends(ge
     rows = db.scalars(
         select(Reservation)
         .join(Wish, Wish.id == Reservation.wish_id)
-        .where(Reservation.reserver_id == user.id, Reservation.status.in_(HOLDING), Wish.status == "active")
+        .where(
+            Reservation.reserver_id == user.id, Reservation.status.in_(HOLDING),
+            or_(Wish.status == "active", (Wish.status == "archived") & (Reservation.status == "gifted")),
+        )
         .order_by(Reservation.expires_at)
     ).all()
     valid = holding_reservations(db, [r.wish_id for r in rows])
     return [
         schemas.MyReservationOut(
             reservation_id=r.id, status=r.status, expires_at=r.expires_at,
+            wish_removed=r.wish.status == "archived",
             wish=r.wish, owner=r.wish.owner,
         )
         for r in rows
@@ -769,12 +942,7 @@ async def wish_image_from_url(
     except linkpreview.FetchError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
     content = images.process_image(raw)
-    new_name = images.save_image(content)
-    old_name = wish.image_filename
-    wish.image_filename = new_name
-    db.commit()
-    db.refresh(wish)
-    images.delete_image(old_name)
+    add_wish_image(db, wish, content, as_cover=True)
     return wish
 
 
@@ -791,9 +959,7 @@ def public_user(db: Session, username: str, k: str | None = None) -> User:
 
 def active_wishes(db: Session, user: User) -> list[Wish]:
     return db.scalars(
-        select(Wish)
-        .where(Wish.owner_id == user.id, Wish.status == "active")
-        .order_by(Wish.priority, Wish.created_at.desc())
+        select(Wish).where(Wish.owner_id == user.id, Wish.status == "active").order_by(*WISH_ORDER)
     ).all()
 
 
@@ -821,7 +987,7 @@ def public_list(username: str, k: str | None = None, db: Session = Depends(get_d
             schemas.PublicWishOut(
                 id=w.id, title=w.title, description=w.description, url=w.url,
                 price_estimate=w.price_estimate, priority=w.priority, created_at=w.created_at,
-                image_filename=w.image_filename, reserved=w.id in reserved,
+                image_filename=w.image_filename, images=w.images, reserved=w.id in reserved,
             )
             for w in wishes
         ],

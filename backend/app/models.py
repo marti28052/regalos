@@ -58,12 +58,29 @@ class Wish(Base):
     priority: Mapped[int] = mapped_column(Integer, default=2)
     # nombre del archivo en UPLOAD_DIR (ej: abc123.webp), None si no tiene foto
     image_filename: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    # active | received
+    # active | received | archived ("ya no lo quiero": no se ve, se puede devolver)
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     received_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # orden que eligio el duenio (menor = arriba)
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     owner: Mapped[User] = relationship()
+    # todas las fotos; la primera es la portada y su archivo esta tambien en image_filename
+    images: Mapped[list["WishImage"]] = relationship(
+        order_by="WishImage.position", cascade="all, delete-orphan", lazy="selectin",
+    )
+
+
+class WishImage(Base):
+    __tablename__ = "wish_images"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    wish_id: Mapped[int] = mapped_column(ForeignKey("wishes.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(100))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Reservation(Base):

@@ -4,6 +4,8 @@ const API = "/api";
 let token = localStorage.getItem("token");
 let me = null;
 let editingId = null;
+let showArchived = false;
+const MAX_PHOTOS = 6;
 
 const view = document.getElementById("view");
 const PRIORITY = { 1: "Alta", 2: "Media", 3: "Baja" };
@@ -289,7 +291,9 @@ function personSignals(u) {
 }
 
 async function renderMine() {
-  const [wishes, share] = await Promise.all([api("/wishes/mine"), api("/me/share-link")]);
+  const [wishes, share, archived] = await Promise.all([
+    api("/wishes/mine"), api("/me/share-link"), api("/wishes/archived"),
+  ]);
   myShare = share;
   const editing = wishes.find(w => w.id === editingId) || null;
   if (!editing) editingId = null;
@@ -317,14 +321,24 @@ async function renderMine() {
             ${[1, 2, 3].map(p => `<option value="${p}" ${(editing ? editing.priority : 2) === p ? "selected" : ""}>${PRIORITY[p]}</option>`).join("")}
           </select>
         </label>
-        <label class="full">Foto (opcional, JPG/PNG/WEBP, hasta ${MAX_UPLOAD_MB} MB)
-          <input name="image" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
-        </label>
-        ${editing && editing.image_url ? `
-        <div class="full current-photo">
-          <img src="${esc(editing.image_url)}" alt="">
-          <span class="meta">Foto actual. Eleg\u00ed otra arriba para reemplazarla.</span>
+        ${editing && editing.images.length ? `
+        <div class="full photo-manager">
+          <div class="meta">Fotos (${editing.images.length} de ${MAX_PHOTOS}). La primera es la portada.</div>
+          <div class="photos">
+            ${editing.images.map((img, i) => `
+            <div class="photo ${i === 0 ? "cover" : ""}">
+              <img src="${esc(img.url)}" alt="">
+              ${i === 0 ? `<span class="cover-tag">Portada</span>`
+                : `<button type="button" class="link" data-cover="${img.id}">Hacer portada</button>`}
+              <button type="button" class="photo-rm" data-rmimg="${img.id}" aria-label="Quitar foto">&times;</button>
+            </div>`).join("")}
+          </div>
         </div>` : ""}
+        ${!editing || editing.images.length < MAX_PHOTOS ? `
+        <label class="full">${editing && editing.images.length ? "Sumar fotos" : "Fotos (opcional)"}
+          <input name="image" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif">
+          <span class="meta">Hasta ${MAX_PHOTOS} por deseo, JPG/PNG/WEBP de hasta ${MAX_UPLOAD_MB} MB cada una.</span>
+        </label>` : ""}
         <label class="full">Detalles (talle, color, modelo...)
           <textarea name="description" maxlength="2000">${esc(editing ? editing.description : "")}</textarea>
         </label>
@@ -336,9 +350,11 @@ async function renderMine() {
     </div>
 
     <h2>${wishes.length} deseo${wishes.length === 1 ? "" : "s"}</h2>
-    <div class="list">
+    ${wishes.length > 1 ? `<p class="meta drag-tip">Arrastr\u00e1 desde <span class="drag-handle-icon">\u2630</span> para ordenarlos: los dem\u00e1s ven tu lista en este orden.</p>` : ""}
+    <div class="list" id="myWishes">
       ${wishes.length === 0 ? `<div class="empty">Todav\u00eda no cargaste nada.</div>` : wishes.map(w => `
-        <div class="item">
+        <div class="item sortable" data-id="${w.id}">
+          ${wishes.length > 1 ? `<button type="button" class="drag-handle" aria-label="Mover ${esc(w.title)}">\u2630</button>` : ""}
           ${wishThumb(w)}
           <div class="main">
             ${wishTitle(w)}
@@ -348,15 +364,36 @@ async function renderMine() {
           <div class="actions">
             <button class="secondary" data-act="edit" data-id="${w.id}">Editar</button>
             <button class="secondary" data-act="received" data-id="${w.id}">Ya lo recib\u00ed</button>
-            ${w.image_url ? `<button class="link" data-act="rmphoto" data-id="${w.id}">Quitar foto</button>` : ""}
+            <button class="link" data-act="archive" data-id="${w.id}">Ya no lo quiero</button>
             <button class="link" data-act="delete" data-id="${w.id}">Eliminar</button>
           </div>
         </div>`).join("")}
-    </div>`;
+    </div>
+
+    ${archived.length ? `
+    <details class="archived" ${showArchived ? "open" : ""}>
+      <summary>Archivados (${archived.length})</summary>
+      <p class="meta">Lo que sacaste con "Ya no lo quiero". Nadie m\u00e1s lo ve.</p>
+      <div class="list">
+        ${archived.map(w => `
+        <div class="item muted">
+          ${wishThumb(w)}
+          <div class="main">
+            ${wishTitle(w)}
+            <div class="meta">archivado ${fdate(w.archived_at || w.created_at)}</div>
+          </div>
+          <div class="actions">
+            <button class="secondary" data-act="restore" data-id="${w.id}">Volver a mi lista</button>
+            <button class="link" data-act="delete" data-id="${w.id}">Eliminar</button>
+          </div>
+        </div>`).join("")}
+      </div>
+    </details>` : ""}`;
 
   preview = null;
   bindShareBox();
   bindLinkPreview(document.getElementById("wishForm"));
+  bindMineExtras();
 
   document.getElementById("wishForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -367,9 +404,14 @@ async function renderMine() {
     delete d.use_preview_image;
     const id = editingId;
     const fileInput = ev.target.querySelector('input[name="image"]');
-    const file = fileInput && fileInput.files.length ? fileInput.files[0] : null;
+    const already = editing ? editing.images.length : 0;
+    const files = fileInput ? Array.from(fileInput.files) : [];
     const usePreview = ev.target.querySelector('input[name="use_preview_image"]');
-    const remoteImage = !file && preview && preview.image_url && usePreview && usePreview.checked ? preview.image_url : null;
+    const remoteImage = preview && preview.image_url && usePreview && usePreview.checked ? preview.image_url : null;
+    if (already + files.length + (remoteImage ? 1 : 0) > MAX_PHOTOS) {
+      toast(`Pod\u00e9s tener hasta ${MAX_PHOTOS} fotos por deseo`, true);
+      return;
+    }
     const btn = ev.target.querySelector('button[type="submit"]');
     btn.disabled = true;
     run(async () => {
@@ -378,13 +420,14 @@ async function renderMine() {
           ? await api(`/wishes/${id}`, { method: "PATCH", body: d })
           : await api("/wishes", { method: "POST", body: d });
         editingId = null;
-        if (file || remoteImage) {
-          try {
-            if (file) await apiUpload(`/wishes/${saved.id}/image`, file);
-            else await api(`/wishes/${saved.id}/image-from-url`, { method: "POST", body: { url: remoteImage } });
-          } catch (e) {
-            throw new Error("El deseo se guard\u00f3, pero la foto no: " + e.message);
+        try {
+          if (remoteImage) await api(`/wishes/${saved.id}/image-from-url`, { method: "POST", body: { url: remoteImage } });
+          for (let i = 0; i < files.length; i++) {
+            btn.textContent = `Subiendo foto ${i + 1} de ${files.length}...`;
+            await apiUpload(`/wishes/${saved.id}/images`, files[i]);
           }
+        } catch (e) {
+          throw new Error("El deseo se guard\u00f3, pero no todas las fotos: " + e.message);
         }
         preview = null;
       } finally {
@@ -407,17 +450,60 @@ async function renderMine() {
         if (confirm("\u00bfLo recibiste? Se saca de tu lista.")) {
           run(() => api(`/wishes/${id}/received`, { method: "POST" }), "\u00a1Qu\u00e9 bueno! Lo sacamos de tu lista");
         }
-      } else if (act === "rmphoto") {
-        if (confirm("\u00bfQuitar la foto?")) {
-          run(() => api(`/wishes/${id}/image`, { method: "DELETE" }), "Foto quitada");
+      } else if (act === "archive") {
+        if (confirm("\u00bfYa no lo quer\u00e9s? Sale de tu lista y queda en Archivados, de donde lo pod\u00e9s volver a poner. "
+            + "Si alguien lo hab\u00eda reservado, le avisamos para que no lo compre (vos no vas a saber qui\u00e9n).")) {
+          run(() => api(`/wishes/${id}/archive`, { method: "POST" }), "Lo sacamos de tu lista");
         }
+      } else if (act === "restore") {
+        showArchived = true;
+        run(() => api(`/wishes/${id}/restore`, { method: "POST" }), "Volvi\u00f3 a tu lista, arriba de todo");
       } else if (act === "delete") {
-        if (confirm("\u00bfEliminar este deseo?")) {
+        if (confirm("\u00bfEliminar este deseo? No se puede deshacer. Si quer\u00e9s poder recuperarlo, us\u00e1 \u201cYa no lo quiero\u201d.")) {
           run(() => api(`/wishes/${id}`, { method: "DELETE" }), "Eliminado");
         }
       }
     });
   });
+}
+
+function bindMineExtras() {
+  view.querySelectorAll("button[data-cover]").forEach(b => b.addEventListener("click", () =>
+    run(() => api(`/wishes/${editingId}/images/${b.dataset.cover}/cover`, { method: "POST" }), "Portada cambiada")));
+  view.querySelectorAll("button[data-rmimg]").forEach(b => b.addEventListener("click", () => {
+    if (confirm("\u00bfQuitar esta foto?")) {
+      run(() => api(`/wishes/${editingId}/images/${b.dataset.rmimg}`, { method: "DELETE" }), "Foto quitada");
+    }
+  }));
+  const det = view.querySelector("details.archived");
+  if (det) det.addEventListener("toggle", () => { showArchived = det.open; });
+
+  const list = document.getElementById("myWishes");
+  if (list && window.Sortable && list.querySelectorAll(".sortable").length > 1) {
+    Sortable.create(list, {
+      handle: ".drag-handle",
+      draggable: ".sortable",
+      animation: 150,
+      ghostClass: "drag-ghost",
+      chosenClass: "drag-chosen",
+      // modo propio (no el drag nativo del navegador): igual con mouse y con el dedo
+      forceFallback: true,
+      fallbackTolerance: 3,
+      scroll: true,
+      bubbleScroll: true,
+      onEnd: async (ev) => {
+        if (ev.oldIndex === ev.newIndex) return;
+        const ids = Array.from(list.querySelectorAll(".sortable")).map(el => Number(el.dataset.id));
+        try {
+          await api("/wishes/order", { method: "PUT", body: { ids } });
+          toast("Orden guardado");
+        } catch (e) {
+          toast(e.message, true);
+          route();
+        }
+      },
+    });
+  }
 }
 
 function avatarHtml(u, size) {
@@ -446,8 +532,64 @@ function linkify(s) {
 
 function wishThumb(w) {
   if (!w.image_url) return `<div class="thumb empty-thumb"></div>`;
-  return `<a href="${esc(w.image_url)}" target="_blank" rel="noopener" class="thumb">
-    <img src="${esc(w.image_url)}" alt="${esc(w.title)}" loading="lazy"></a>`;
+  const urls = (w.images && w.images.length ? w.images.map(i => i.url) : [w.image_url]);
+  return `<a href="${esc(w.image_url)}" class="thumb" data-gallery="${esc(JSON.stringify(urls))}" aria-label="Ver fotos de ${esc(w.title)}">
+    <img src="${esc(w.image_url)}" alt="${esc(w.title)}" loading="lazy">
+    ${urls.length > 1 ? `<span class="thumb-count">${urls.length} fotos</span>` : ""}</a>`;
+}
+
+// ---------- galeria (lightbox) ----------
+const lightbox = { urls: [], i: 0 };
+
+function lbShow(i) {
+  const lb = document.getElementById("lightbox");
+  lightbox.i = (i + lightbox.urls.length) % lightbox.urls.length;
+  lb.querySelector("img").src = lightbox.urls[lightbox.i];
+  const many = lightbox.urls.length > 1;
+  lb.querySelector(".lb-count").textContent = many ? `${lightbox.i + 1} / ${lightbox.urls.length}` : "";
+  lb.querySelector(".lb-prev").classList.toggle("hidden", !many);
+  lb.querySelector(".lb-next").classList.toggle("hidden", !many);
+}
+
+function lbOpen(urls, i) {
+  lightbox.urls = urls;
+  document.getElementById("lightbox").classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  lbShow(i || 0);
+}
+
+function lbClose() {
+  document.getElementById("lightbox").classList.add("hidden");
+  document.body.classList.remove("noscroll");
+}
+
+function bindLightbox() {
+  const lb = document.getElementById("lightbox");
+  document.addEventListener("click", (ev) => {
+    const a = ev.target.closest("[data-gallery]");
+    if (!a) return;
+    ev.preventDefault();
+    try { lbOpen(JSON.parse(a.dataset.gallery), 0); } catch (e) { window.open(a.href, "_blank"); }
+  });
+  lb.querySelector(".lb-close").addEventListener("click", lbClose);
+  lb.querySelector(".lb-prev").addEventListener("click", () => lbShow(lightbox.i - 1));
+  lb.querySelector(".lb-next").addEventListener("click", () => lbShow(lightbox.i + 1));
+  lb.addEventListener("click", (ev) => { if (ev.target === lb) lbClose(); });
+  document.addEventListener("keydown", (ev) => {
+    if (lb.classList.contains("hidden")) return;
+    if (ev.key === "Escape") lbClose();
+    else if (ev.key === "ArrowLeft") lbShow(lightbox.i - 1);
+    else if (ev.key === "ArrowRight") lbShow(lightbox.i + 1);
+  });
+  // deslizar con el dedo
+  let x0 = null;
+  lb.addEventListener("pointerdown", (ev) => { x0 = ev.clientX; });
+  lb.addEventListener("pointerup", (ev) => {
+    if (x0 === null || lightbox.urls.length < 2) return;
+    const dx = ev.clientX - x0;
+    x0 = null;
+    if (Math.abs(dx) > 50) lbShow(lightbox.i + (dx < 0 ? 1 : -1));
+  });
 }
 
 function wishTitle(w) {
@@ -793,8 +935,9 @@ async function renderReservations() {
             <div class="meta">Para ${avatarHtml(r.owner, 20)} <a href="#/u/${encodeURIComponent(r.owner.username)}">${esc(r.owner.display_name)}</a>
               ${w.price_estimate != null ? " \u00b7 " + money(w.price_estimate) : ""}</div>
             ${w.description ? `<div class="desc">${linkify(w.description)}</div>` : ""}
+            ${r.wish_removed ? `<div class="notice">${esc(r.owner.display_name)} lo sac\u00f3 de su lista despu\u00e9s de que lo compraste. No sabe que fuiste vos.</div>` : ""}
           </div>
-          <div class="actions">${wishActions(w)}</div>
+          <div class="actions">${r.wish_removed ? "" : wishActions(w)}</div>
         </div>`;
       }).join("")}
     </div>`;
@@ -1472,5 +1615,6 @@ async function route() {
   }
 }
 
+bindLightbox();
 window.addEventListener("hashchange", route);
 route();

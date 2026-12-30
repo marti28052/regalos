@@ -151,6 +151,21 @@ Se elige al registrarse y se cambia en Mi perfil:
 - El control esta en el backend (`can_view` en `main.py`): perfil, deseos, reservar, lista
   publica, pagina para WhatsApp y su imagen. Tests en `tests/test_privacy.py`.
 
+## Ordenar, archivar y varias fotos
+
+- **Orden**: en Mi lista se arrastra cada deseo desde la manija (mouse o dedo; SortableJS en
+  `frontend/vendor/`, MIT). Los demas ven la lista en ese orden (`PUT /wishes/order`). Lo nuevo
+  entra arriba. La prioridad queda como etiqueta.
+- **Ya no lo quiero** (`POST /wishes/{id}/archive`): sale de la lista y queda en Archivados
+  (solo lo ve el duenio; `POST /wishes/{id}/restore` lo devuelve arriba). Si estaba reservado
+  sin comprar, la reserva se libera; si ya estaba comprado, sigue en Mis reservas de quien lo
+  compro con un aviso. En los dos casos le llega un mail a quien reservo. Al duenio no se le dice
+  nada. Eliminar un deseo reservado avisa igual.
+- **Fotos**: hasta 6 por deseo (`POST /wishes/{id}/images`, `DELETE .../images/{img}`,
+  `POST .../images/{img}/cover`). La primera es la portada (es la que usa la tarjeta de WhatsApp).
+  Tocando la foto se abre la galeria (flechas, teclado o deslizar). Las fotos unicas de antes
+  pasan solas a la galeria al arrancar.
+
 ## Fotos
 
 - Una foto por deseo y un avatar por usuario (sin avatar se muestran las iniciales).

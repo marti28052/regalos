@@ -113,6 +113,35 @@ def send_verification_email(user: User, token: str, base: str | None = None) -> 
     mailer.send_async(msg)
 
 
+def send_wish_removed_notice(reserver: User, owner: User, title: str, already_bought: bool,
+                             base: str | None = None) -> None:
+    """El duenio saco de su lista algo que esta persona habia reservado (al duenio no se le dice)."""
+    if not can_notify(reserver):
+        return
+    name = owner.display_name.strip()
+    if already_bought:
+        paragraphs = [
+            f"{name} sac\u00f3 \u201c{title}\u201d de su lista de deseos.",
+            "Vos ya lo hab\u00edas marcado como comprado, as\u00ed que tu reserva sigue en Mis reservas. "
+            "Quiz\u00e1s ya lo consigui\u00f3 por otro lado: si todav\u00eda pod\u00e9s cambiarlo, es un buen momento.",
+            f"{name} no sabe que lo reservaste.",
+        ]
+        subject = f"{name} sac\u00f3 de su lista algo que ya compraste"
+    else:
+        paragraphs = [
+            f"{name} sac\u00f3 \u201c{title}\u201d de su lista de deseos, as\u00ed que liberamos tu reserva.",
+            "Mejor no lo compres: fijate qu\u00e9 otra cosa le gustar\u00eda.",
+            f"{name} no sabe que lo hab\u00edas reservado.",
+        ]
+        subject = f"{name} ya no quiere \u201c{title}\u201d"
+    msg = mailer.build(
+        to=reserver.email, subject=subject, title="Cambio en una lista",
+        paragraphs_text=paragraphs,
+        button=(f"Ver la lista de {name}", app_url(f"/#/u/{owner.username}", base)),
+    )
+    mailer.send_async(msg)
+
+
 def send_email_taken_notice(user: User, base: str | None = None) -> None:
     """Alguien intento crear una cuenta nueva con el mail de una cuenta existente."""
     msg = mailer.build(
