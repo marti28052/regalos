@@ -128,12 +128,18 @@ async function loadMe() {
 // ---------- vistas ----------
 
 // Lista ajena desde la que llego alguien sin cuenta (para seguirla al registrarse)
+// Seguimiento pendiente tras entrar o registrarse: "usuario" o "usuario|clave-del-link-secreto"
 function getPending() {
-  try { return sessionStorage.getItem("regalos_pending_follow"); } catch (e) { return null; }
-}
-function setPending(username) {
   try {
-    if (username) sessionStorage.setItem("regalos_pending_follow", username);
+    const v = sessionStorage.getItem("regalos_pending_follow");
+    if (!v) return null;
+    const [username, k] = v.split("|");
+    return { username, k: k || null };
+  } catch (e) { return null; }
+}
+function setPending(username, k) {
+  try {
+    if (username) sessionStorage.setItem("regalos_pending_follow", k ? username + "|" + k : username);
     else sessionStorage.removeItem("regalos_pending_follow");
   } catch (e) { /* sin storage: se pierde el atajo, nada mas */ }
 }
@@ -165,9 +171,12 @@ async function afterLogin() {
   }
   const pending = getPending();
   setPending(null);
-  if (pending && pending !== me.username) {
-    try { await api(`/users/${encodeURIComponent(pending)}/follow`, { method: "POST" }); } catch (e) { /* ignorar */ }
-    location.hash = "#/u/" + encodeURIComponent(pending);
+  if (pending && pending.username !== me.username) {
+    try {
+      await api(`/users/${encodeURIComponent(pending.username)}/follow`, {
+        method: "POST", body: pending.k ? { k: pending.k } : {} });
+    } catch (e) { /* ignorar */ }
+    location.hash = "#/u/" + encodeURIComponent(pending.username);
   } else {
     location.hash = "#/mine";
   }
@@ -195,10 +204,12 @@ function renderAuth(mode) {
         <label>Email <input name="email" type="email" required autocomplete="email"></label>
         <fieldset class="privacy-choice">
           <legend>\u00bfQui\u00e9n puede ver tu lista?</legend>
-          <label class="check"><input type="radio" name="visibility" value="public" required>
-            <span><b>Cualquiera con tu link.</b> Ideal para mandarla por WhatsApp. Para reservar igual hace falta cuenta.</span></label>
-          <label class="check"><input type="radio" name="visibility" value="private" required>
-            <span><b>Solo usuarios registrados</b> que te busquen por tu usuario.</span></label>
+          <label class="check"><input type="radio" name="privacy" value="public" required>
+            <span><b>P\u00fablica.</b> Cualquiera con tu link la ve, sin cuenta. Ideal para WhatsApp.</span></label>
+          <label class="check"><input type="radio" name="privacy" value="registered" required>
+            <span><b>Solo usuarios registrados.</b> Te encuentran por tu nombre o tu @usuario.</span></label>
+          <label class="check"><input type="radio" name="privacy" value="private" required>
+            <span><b>Privada.</b> No aparec\u00e9s en la b\u00fasqueda. La ven quienes aprob\u00e1s y quien tenga tu link secreto.</span></label>
           <div class="meta">Lo pod\u00e9s cambiar cuando quieras en Mi perfil.</div>
         </fieldset>`}
         <label>Contrase\u00f1a
@@ -221,10 +232,7 @@ function renderAuth(mode) {
     ev.preventDefault();
     const data = formData(ev.target);
     if (data.username) data.username = data.username.trim().replace(/^@/, "").toLowerCase();
-    if (!isLogin) {
-      data.list_public = data.visibility !== "private";
-      delete data.visibility;
-    }
+    if (!isLogin) data.list_public = data.privacy === "public";
     try {
       const res = await api(isLogin ? "/auth/login" : "/auth/register", { method: "POST", body: data });
       token = res.access_token;
@@ -273,7 +281,8 @@ function personSignals(u) {
 }
 
 async function renderMine() {
-  const wishes = await api("/wishes/mine");
+  const [wishes, share] = await Promise.all([api("/wishes/mine"), api("/me/share-link")]);
+  myShare = share;
   const editing = wishes.find(w => w.id === editingId) || null;
   if (!editing) editingId = null;
 
@@ -447,12 +456,38 @@ function wishMeta(w) {
   return `<div class="meta">${parts.join(" \u00b7 ")}</div>`;
 }
 
+function personRow(u, actions) {
+  return `
+    <div class="item person">
+      ${avatarHtml(u, 44)}
+      <div class="main">
+        <div class="title"><a href="#/u/${encodeURIComponent(u.username)}">${esc(u.display_name)}</a></div>
+        <div class="meta">@${esc(u.username)}</div>
+      </div>
+      <div class="actions">${actions}</div>
+    </div>`;
+}
+
 async function renderFollowing() {
-  const following = await api("/following");
+  const [following, followers, requests] = await Promise.all([
+    api("/following"), api("/me/followers"), api("/me/follow-requests"),
+  ]);
+  if (me.pending_requests !== requests.length) {
+    me.pending_requests = requests.length;
+    updateTopbar("following");
+  }
 
   view.innerHTML = `
     <h1>Personas</h1>
     <p class="sub">Busc\u00e1 por usuario o nombre y seguilos para tener sus listas a mano.</p>
+
+    ${requests.length ? `
+    <h2>Solicitudes para seguirte (${requests.length})</h2>
+    <div class="list" style="margin-bottom:20px">
+      ${requests.map(u => personRow(u, `
+        <button data-accept="${esc(u.username)}">Aceptar</button>
+        <button class="link" data-reject="${esc(u.username)}">Rechazar</button>`)).join("")}
+    </div>` : ""}
 
     <form id="searchForm" class="search">
       <input name="q" placeholder="Nombre o @usuario" minlength="2" required autocapitalize="none">
@@ -474,6 +509,12 @@ async function renderFollowing() {
             <button class="link" data-unfollow="${esc(u.username)}">Dejar de seguir</button>
           </div>
         </div>`).join("")}
+    </div>
+
+    <h2>Te siguen (${followers.length})</h2>
+    <div class="list">
+      ${followers.length === 0 ? `<div class="empty">Todav\u00eda no te sigue nadie. Compart\u00ed tu link desde Mi lista.</div>`
+        : followers.map(u => personRow(u, `<button class="link" data-rmfollower="${esc(u.username)}">Quitar</button>`)).join("")}
     </div>`;
 
   document.getElementById("searchForm").addEventListener("submit", async (ev) => {
@@ -505,18 +546,28 @@ async function renderFollowing() {
 
   view.querySelectorAll("button[data-unfollow]").forEach(b => b.addEventListener("click", () =>
     run(() => api(`/users/${encodeURIComponent(b.dataset.unfollow)}/follow`, { method: "DELETE" }), "Listo")));
+  view.querySelectorAll("button[data-accept]").forEach(b => b.addEventListener("click", () =>
+    run(() => api(`/me/follow-requests/${encodeURIComponent(b.dataset.accept)}/accept`, { method: "POST" }), "Aceptada")));
+  view.querySelectorAll("button[data-reject]").forEach(b => b.addEventListener("click", () =>
+    run(() => api(`/me/follow-requests/${encodeURIComponent(b.dataset.reject)}`, { method: "DELETE" }), "Rechazada")));
+  view.querySelectorAll("button[data-rmfollower]").forEach(b => b.addEventListener("click", () => {
+    if (confirm(`\u00bfSacar a @${b.dataset.rmfollower} de tus seguidores?` + (me.privacy === "private" ? " Va a dejar de ver tu lista." : ""))) {
+      run(() => api(`/me/followers/${encodeURIComponent(b.dataset.rmfollower)}`, { method: "DELETE" }), "Listo");
+    }
+  }));
 }
 
 async function renderUser(username, params) {
   if (username === me.username) { location.hash = "#/mine"; return; }
   const maxRaw = params ? params.get("max") : null;
   const max = maxRaw !== null && maxRaw !== "" && !isNaN(Number(maxRaw)) ? Number(maxRaw) : null;
-  const [user, wishes, following] = await Promise.all([
-    api(`/users/${encodeURIComponent(username)}`),
-    api(`/users/${encodeURIComponent(username)}/wishes`),
-    api("/following"),
-  ]);
-  const isFollowing = following.some(u => u.id === user.id);
+  const user = await api(`/users/${encodeURIComponent(username)}`);
+  if (!user.can_view) {
+    renderLockedUser(user);
+    return;
+  }
+  const wishes = await api(`/users/${encodeURIComponent(username)}/wishes`);
+  const isFollowing = user.follow_status === "accepted";
   const shown = max === null ? wishes : wishes.filter(w => w.price_estimate == null || Number(w.price_estimate) <= max);
   const hidden = wishes.length - shown.length;
 
@@ -556,8 +607,10 @@ async function renderUser(username, params) {
         </div>`).join("")}
     </div>`;
 
-  document.getElementById("toggleFollow").addEventListener("click", () =>
-    run(() => api(`/users/${encodeURIComponent(user.username)}/follow`, { method: isFollowing ? "DELETE" : "POST" })));
+  document.getElementById("toggleFollow").addEventListener("click", () => {
+    if (isFollowing && user.private && !confirm("Es una cuenta privada: si dej\u00e1s de seguirla, vas a tener que pedir de nuevo para ver su lista. \u00bfSeguro?")) return;
+    run(() => api(`/users/${encodeURIComponent(user.username)}/follow`, { method: isFollowing ? "DELETE" : "POST" }));
+  });
 
   const base = "#/u/" + encodeURIComponent(user.username);
   const bf = document.getElementById("budgetForm");
@@ -570,6 +623,35 @@ async function renderUser(username, params) {
   if (cb) cb.addEventListener("click", () => location.replace(base));
 
   bindReservationButtons();
+}
+
+function renderLockedUser(user) {
+  const pending = user.follow_status === "pending";
+  view.innerHTML = `
+    <div class="user-head">
+      ${avatarHtml(user, 64)}
+      <div>
+        <h1>${esc(user.display_name)}</h1>
+        <p class="sub">@${esc(user.username)}${user.follows_me ? ` \u00b7 <span class="badge">Te sigue</span>` : ""}</p>
+      </div>
+    </div>
+    <div class="card locked">
+      <div class="title">\ud83d\udd12 Cuenta privada</div>
+      <p class="meta">${pending
+        ? "Ya le pediste seguirla. Cuando te acepte vas a ver su lista ac\u00e1."
+        : "Para ver su lista ped\u00ed seguirla, o que te pase su link."}</p>
+      <div class="actions">
+        ${pending
+          ? `<span class="badge warn">Solicitud enviada</span> <button class="link" id="cancelReq">Cancelar solicitud</button>`
+          : `<button id="askFollow">Solicitar seguir</button>`}
+      </div>
+    </div>`;
+  const ask = document.getElementById("askFollow");
+  if (ask) ask.addEventListener("click", () =>
+    run(() => api(`/users/${encodeURIComponent(user.username)}/follow`, { method: "POST" }), "Solicitud enviada"));
+  const cancel = document.getElementById("cancelReq");
+  if (cancel) cancel.addEventListener("click", () =>
+    run(() => api(`/users/${encodeURIComponent(user.username)}/follow`, { method: "DELETE" }), "Solicitud cancelada"));
 }
 
 function wishActions(w) {
@@ -646,11 +728,16 @@ async function renderProfile() {
           <span><b>Recibir avisos por mail</b> a ${esc(me.email)}: resultado del amigo invisible y reservas a punto de vencer.
           Los mails para recuperar la contrase\u00f1a llegan siempre.</span>
         </label>
-        <label class="full check">
-          <input type="checkbox" name="list_public" ${me.list_public ? "checked" : ""}>
-          <span><b>Lista p\u00fablica.</b> Cualquiera con tu link la puede ver sin cuenta (para reservar s\u00ed necesita una).
-          Si la desactiv\u00e1s, solo la ven los usuarios registrados.</span>
-        </label>
+        <fieldset class="full privacy-choice">
+          <legend>\u00bfQui\u00e9n puede ver tu lista?</legend>
+          <label class="check"><input type="radio" name="privacy" value="public" ${me.privacy === "public" ? "checked" : ""}>
+            <span><b>P\u00fablica.</b> Cualquiera con tu link la ve, sin cuenta. Ideal para WhatsApp.</span></label>
+          <label class="check"><input type="radio" name="privacy" value="registered" ${me.privacy === "registered" ? "checked" : ""}>
+            <span><b>Solo usuarios registrados.</b> Te encuentran por tu nombre o tu @usuario.</span></label>
+          <label class="check"><input type="radio" name="privacy" value="private" ${me.privacy === "private" ? "checked" : ""}>
+            <span><b>Privada.</b> No aparec\u00e9s en la b\u00fasqueda. La ven quienes aprob\u00e1s y quien tenga tu link secreto.</span></label>
+          <div class="meta">Si pas\u00e1s a privada, los que ya te siguen siguen viendo tu lista. Si la abr\u00eds, las solicitudes pendientes quedan aceptadas.</div>
+        </fieldset>
         <div class="full actions"><button type="submit">Guardar</button></div>
       </form>
     </div>`;
@@ -660,7 +747,7 @@ async function renderProfile() {
     const f = ev.target;
     const body = {
       display_name: f.display_name.value.trim(),
-      list_public: f.list_public.checked,
+      privacy: f.querySelector('input[name="privacy"]:checked').value,
       notify_email: f.notify_email.checked,
     };
     run(async () => { me = await api("/me", { method: "PATCH", body }); }, "Guardado");
@@ -708,11 +795,33 @@ async function renderReservations() {
 
 // ---------- compartir ----------
 
+let myShare = null;
+
 function shareUrl() {
-  return location.origin + "/l/" + encodeURIComponent(me.username);
+  return (myShare && myShare.url) || (location.origin + "/l/" + encodeURIComponent(me.username));
 }
 
 function shareBox() {
+  if (me.privacy === "private") {
+    const url = shareUrl();
+    const text = "Mir\u00e1 mi lista de deseos: " + url;
+    return `<div class="card share">
+    <div class="share-row">
+      <div class="main">
+        <div class="title">Tu link secreto</div>
+        <div class="meta">Tu cuenta es privada. Quien tenga este link ve tu lista sin cuenta, y si entra queda
+          sigui\u00e9ndote sin pedirte permiso. Mandalo solo a quien quieras.</div>
+        <div class="share-url"><code>${esc(url)}</code></div>
+      </div>
+      <div class="actions">
+        <a class="button" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">WhatsApp</a>
+        <button class="secondary" type="button" id="copyLink">Copiar link</button>
+        ${navigator.share ? `<button class="secondary" type="button" id="nativeShare">Compartir...</button>` : ""}
+        <button class="link" type="button" id="rotateLink">Generar uno nuevo</button>
+      </div>
+    </div>
+  </div>`;
+  }
   if (!me.list_public) {
     return `<div class="card share">
       <div class="meta">Tu lista es privada: solo la ven usuarios registrados que te buscan por <b>@${esc(me.username)}</b>.
@@ -737,6 +846,12 @@ function shareBox() {
 }
 
 function bindShareBox() {
+  const rot = document.getElementById("rotateLink");
+  if (rot) rot.addEventListener("click", () => {
+    if (confirm("\u00bfGenerar un link nuevo? El anterior deja de funcionar. Los que ya te siguen van a seguir viendo tu lista.")) {
+      run(async () => { myShare = await api("/me/share-link/rotate", { method: "POST" }); }, "Listo, ese es tu link nuevo");
+    }
+  });
   const copy = document.getElementById("copyLink");
   if (copy) copy.addEventListener("click", async () => {
     const url = shareUrl();
@@ -753,10 +868,10 @@ function bindShareBox() {
   });
 }
 
-async function renderPublic(username) {
+async function renderPublic(username, k) {
   let data;
   try {
-    data = await api(`/public/users/${encodeURIComponent(username)}`);
+    data = await api(`/public/users/${encodeURIComponent(username)}` + (k ? "?k=" + encodeURIComponent(k) : ""));
   } catch (e) {
     view.innerHTML = `
       <div class="public-cta card">
@@ -800,7 +915,7 @@ async function renderPublic(username) {
         </div>`).join("")}
     </div>`;
 
-  const remember = () => setPending(username);
+  const remember = () => setPending(username, k);
   view.querySelectorAll("button[data-public-reserve]").forEach(b => b.addEventListener("click", () => {
     remember();
     location.hash = "#/register";
@@ -1136,6 +1251,8 @@ function updateTopbar(page) {
   document.getElementById("topbar").classList.remove("hidden");
   document.getElementById("whoami").textContent = "@" + me.username;
   document.getElementById("meAvatar").innerHTML = avatarHtml(me, 28);
+  const pa = document.querySelector('nav a[data-route="following"]');
+  if (pa) pa.innerHTML = "Personas" + (me.pending_requests ? ` <span class="count">${me.pending_requests}</span>` : "");
   document.querySelectorAll("nav a").forEach(a => {
     const r = a.dataset.route;
     a.classList.toggle("active", r === page || (page === "u" && r === "following")
@@ -1256,13 +1373,19 @@ async function route() {
   // Lista publica: /l/<usuario> (llega desde el link compartido)
   if (page === "l" && parts[1]) {
     const username = decodeURIComponent(parts[1]).toLowerCase();
+    const k = params.get("k");
     if (token && !me) await loadMe();
     if (me) {
+      if (k && username !== me.username) {
+        try {
+          await api(`/users/${encodeURIComponent(username)}/follow`, { method: "POST", body: { k } });
+        } catch (e) { /* el perfil muestra lo que corresponda */ }
+      }
       location.replace("#/u/" + encodeURIComponent(username));
       return;
     }
     document.getElementById("topbar").classList.add("hidden");
-    await renderPublic(username);
+    await renderPublic(username, k);
     return;
   }
 

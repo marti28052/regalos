@@ -71,9 +71,9 @@ def test_search_signals_and_order(client):
     reg(client, "martinb", name="Martin Benitez")
     # ana y beto (a quienes sigo) siguen a @martin; @martin me sigue
     for who in ("ana", "beto"):
-        assert client.post(f"/users/{who}/follow", headers=yo).status_code == 204
+        assert client.post(f"/users/{who}/follow", headers=yo).json() == {"status": "accepted"}
     for hh in (ana, beto):
-        assert client.post("/users/martin/follow", headers=hh).status_code == 204
+        assert client.post("/users/martin/follow", headers=hh).json() == {"status": "accepted"}
     m = client.post("/auth/login", json={"username": "martin", "password": "secreto123"}).json()
     client.post("/users/pepe/follow", headers={"Authorization": "Bearer " + m["access_token"]})
 

@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func, true
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -18,6 +18,16 @@ class User(Base):
     avatar_filename: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     # si es True, la lista se puede ver sin cuenta en /l/<usuario>
     list_public: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # Cuenta privada: no aparece en la busqueda; la ven solo los seguidores aprobados
+    # y quien tenga el link secreto (share_token). Si es privada, list_public no se usa.
+    account_private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    share_token: Mapped[Optional[str]] = mapped_column(String(64), unique=True, nullable=True)
+
+    @property
+    def privacy(self) -> str:
+        if self.account_private:
+            return "private"
+        return "public" if self.list_public else "registered"
     # avisos por mail (sorteo, reserva por vencer); recuperar clave llega siempre
     notify_email: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # None = mail sin confirmar
@@ -30,6 +40,8 @@ class Follow(Base):
 
     follower_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     followed_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    # "accepted" o "pending" (solicitud a una cuenta privada)
+    status: Mapped[str] = mapped_column(String(10), default="accepted", server_default="accepted")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -22,6 +22,8 @@ class RegisterIn(BaseModel):
     password: str = Field(min_length=8, max_length=64)
     # se pregunta al registrarse; se puede cambiar despues en Mi perfil
     list_public: bool = True
+    # si viene, manda sobre list_public: public | registered | private
+    privacy: Optional[Literal["public", "registered", "private"]] = None
 
 
 class LoginIn(BaseModel):
@@ -51,7 +53,9 @@ class UserOut(BaseModel):
 class MeOut(UserOut):
     email: str
     list_public: bool
+    privacy: str
     notify_email: bool
+    pending_requests: int = 0
     email_verified_at: Optional[datetime] = Field(default=None, exclude=True)
 
     @computed_field
@@ -67,6 +71,7 @@ class VerifyIn(BaseModel):
 class MeUpdate(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     list_public: Optional[bool] = None
+    privacy: Optional[Literal["public", "registered", "private"]] = None
     notify_email: Optional[bool] = None
 
 
@@ -84,6 +89,27 @@ class UserSearchOut(UserOut):
     follows_me: bool = False
     # cuantas de las personas que sigo tambien siguen a este usuario
     mutual: int = 0
+
+
+class ProfileOut(UserOut):
+    """Perfil de otro usuario. Si can_view es False no se muestran sus deseos."""
+    private: bool
+    can_view: bool
+    follow_status: Optional[Literal["accepted", "pending"]] = None
+    follows_me: bool = False
+
+
+class FollowIn(BaseModel):
+    k: Optional[str] = Field(default=None, max_length=64)
+
+
+class FollowOut(BaseModel):
+    status: Literal["accepted", "pending"]
+
+
+class ShareLinkOut(BaseModel):
+    url: str
+    secret: bool
 
 
 class UsernameCheckOut(BaseModel):

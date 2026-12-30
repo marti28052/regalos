@@ -113,6 +113,10 @@ button:disabled { opacity: .5; cursor: default; }
 }
 .badge.p1 { color: var(--accent); border-color: var(--accent); }
 .badge.ok { color: var(--ok); border-color: var(--ok); }
+nav a .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent);
+  color: #fff; font-size: .72rem; line-height: 18px; text-align: center; margin-left: 2px; }
+.card.locked { text-align: center; padding: 28px 20px; }
+.card.locked .actions { justify-content: center; margin-top: 12px; }
 .field-hint { font-size: .85rem; color: var(--muted, #6b6b6b); margin: -6px 0 12px; }
 .field-hint.ok { color: var(--ok); }
 .field-hint.bad { color: #b91c1c; }

@@ -1,4 +1,6 @@
 import hashlib
+import hmac
+import secrets
 import html
 import os
 import re
@@ -29,6 +31,9 @@ NEW_COLUMNS = [
     ("users", "notify_email", "BOOLEAN NOT NULL DEFAULT TRUE"),
     ("reservations", "reminder_sent_at", "TIMESTAMP WITH TIME ZONE"),
     ("users", "email_verified_at", "TIMESTAMP WITH TIME ZONE"),
+    ("users", "account_private", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("users", "share_token", "VARCHAR(64)"),
+    ("follows", "status", "VARCHAR(10) NOT NULL DEFAULT 'accepted'"),
 ]
 
 # Al agregar estas columnas a una base existente, se completan los datos viejos.
@@ -112,6 +117,47 @@ def get_user_by_username(db: Session, username: str) -> User:
     return user
 
 
+# ---------- privacidad ----------
+
+PRIVATE_LIST = "Esta lista es privada. Ped\u00ed seguir a la persona o que te pase su link."
+
+
+def valid_share_key(owner: User, k: str | None) -> bool:
+    return bool(k and owner.share_token and hmac.compare_digest(k.encode(), owner.share_token.encode()))
+
+
+def follow_row(db: Session, follower_id: int, followed_id: int) -> Follow | None:
+    return db.get(Follow, (follower_id, followed_id))
+
+
+def can_view(db: Session, viewer: User | None, owner: User, k: str | None = None) -> bool:
+    """Quien puede ver los deseos de owner."""
+    if viewer is not None and viewer.id == owner.id:
+        return True
+    if owner.account_private:
+        if valid_share_key(owner, k):
+            return True
+        if viewer is None:
+            return False
+        f = follow_row(db, viewer.id, owner.id)
+        return f is not None and f.status == "accepted"
+    if owner.list_public:
+        return True
+    return viewer is not None
+
+
+def require_view(db: Session, viewer: User | None, owner: User, k: str | None = None) -> None:
+    if not can_view(db, viewer, owner, k):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, PRIVATE_LIST)
+
+
+def ensure_share_token(db: Session, user: User) -> str:
+    if not user.share_token:
+        user.share_token = secrets.token_urlsafe(16)
+        db.commit()
+    return user.share_token
+
+
 def get_own_wish(db: Session, wish_id: int, user: User) -> Wish:
     wish = db.get(Wish, wish_id)
     if wish is None or wish.owner_id != user.id or wish.status != "active":
@@ -128,6 +174,7 @@ def get_others_wish(db: Session, wish_id: int, user: User, lock: bool = False) -
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Deseo no encontrado")
     if wish.owner_id == user.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No podes reservar tus propios deseos")
+    require_view(db, user, wish.owner)
     return wish
 
 
@@ -184,7 +231,8 @@ def register(data: schemas.RegisterIn, request: Request, db: Session = Depends(g
         display_name=data.display_name.strip(),
         email=data.email.lower(),
         password_hash=hash_password(data.password),
-        list_public=data.list_public,
+        list_public=data.list_public if data.privacy is None else data.privacy == "public",
+        account_private=data.privacy == "private",
     )
     db.add(user)
     try:
@@ -272,20 +320,105 @@ def reset_password(data: schemas.ResetIn, db: Session = Depends(get_db)):
 
 
 @app.get("/me", response_model=schemas.MeOut)
-def me(user: User = Depends(current_user)):
+def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return with_counts(db, user)
+
+
+def with_counts(db: Session, user: User) -> User:
+    user.pending_requests = db.scalar(
+        select(func.count()).select_from(Follow)
+        .where(Follow.followed_id == user.id, Follow.status == "pending")
+    ) or 0
     return user
 
 
 @app.patch("/me", response_model=schemas.MeOut)
 def update_me(data: schemas.MeUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)):
     changes = data.model_dump(exclude_unset=True, exclude_none=True)
+    privacy = changes.pop("privacy", None)
     if "display_name" in changes:
         changes["display_name"] = changes["display_name"].strip()
     for key, value in changes.items():
         setattr(user, key, value)
+    if privacy is not None:
+        user.account_private = privacy == "private"
+        user.list_public = privacy == "public"
+        if privacy != "private":
+            # al abrir la cuenta, las solicitudes pendientes quedan aceptadas
+            db.execute(
+                Follow.__table__.update()
+                .where(Follow.followed_id == user.id, Follow.status == "pending")
+                .values(status="accepted")
+            )
     db.commit()
     db.refresh(user)
-    return user
+    return with_counts(db, user)
+
+
+@app.get("/me/share-link", response_model=schemas.ShareLinkOut)
+def my_share_link(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    url = f"{base_url(request)}/l/{user.username}"
+    if user.account_private:
+        return {"url": f"{url}?k={ensure_share_token(db, user)}", "secret": True}
+    return {"url": url, "secret": False}
+
+
+@app.post("/me/share-link/rotate", response_model=schemas.ShareLinkOut)
+def rotate_share_link(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Link secreto nuevo: el anterior deja de funcionar (los seguidores siguen viendo)."""
+    user.share_token = secrets.token_urlsafe(16)
+    db.commit()
+    return my_share_link(request, user, db)
+
+
+@app.get("/me/follow-requests", response_model=list[schemas.UserOut])
+def follow_requests(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return db.scalars(
+        select(User).join(Follow, Follow.follower_id == User.id)
+        .where(Follow.followed_id == user.id, Follow.status == "pending")
+        .order_by(Follow.created_at.desc())
+    ).all()
+
+
+@app.post("/me/follow-requests/{username}/accept", status_code=204)
+def accept_request(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    other = get_user_by_username(db, username)
+    f = follow_row(db, other.id, user.id)
+    if f is None or f.status != "pending":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No hay solicitud de esa persona")
+    f.status = "accepted"
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.delete("/me/follow-requests/{username}", status_code=204)
+def reject_request(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    other = get_user_by_username(db, username)
+    f = follow_row(db, other.id, user.id)
+    if f is not None and f.status == "pending":
+        db.delete(f)
+        db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/me/followers", response_model=list[schemas.UserOut])
+def my_followers(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return db.scalars(
+        select(User).join(Follow, Follow.follower_id == User.id)
+        .where(Follow.followed_id == user.id, Follow.status == "accepted")
+        .order_by(User.display_name)
+    ).all()
+
+
+@app.delete("/me/followers/{username}", status_code=204)
+def remove_follower(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Sacar a alguien de mis seguidores (en una cuenta privada deja de ver la lista)."""
+    other = get_user_by_username(db, username)
+    f = follow_row(db, other.id, user.id)
+    if f is not None:
+        db.delete(f)
+        db.commit()
+    return Response(status_code=204)
 
 
 @app.post("/me/avatar", response_model=schemas.UserOut)
@@ -418,20 +551,24 @@ def search_users(q: str, user: User = Depends(current_user), db: Session = Depen
     like = f"%{q}%"
     users = db.scalars(
         select(User)
-        .where(User.id != user.id, or_(User.username.ilike(like), User.display_name.ilike(like)))
+        .where(User.id != user.id, User.account_private.is_(False),
+               or_(User.username.ilike(like), User.display_name.ilike(like)))
         .order_by(User.username)
         .limit(50)
     ).all()
     ids = [u.id for u in users]
-    followed = set(db.scalars(select(Follow.followed_id).where(Follow.follower_id == user.id)).all())
+    followed = set(db.scalars(
+        select(Follow.followed_id).where(Follow.follower_id == user.id, Follow.status == "accepted")
+    ).all())
     follows_me = set(db.scalars(
-        select(Follow.follower_id).where(Follow.followed_id == user.id, Follow.follower_id.in_(ids))
+        select(Follow.follower_id).where(Follow.followed_id == user.id, Follow.status == "accepted",
+                                         Follow.follower_id.in_(ids))
     ).all()) if ids else set()
     mutual: dict[int, int] = {}
     if ids and followed:
         rows = db.execute(
             select(Follow.followed_id, func.count())
-            .where(Follow.followed_id.in_(ids), Follow.follower_id.in_(followed))
+            .where(Follow.followed_id.in_(ids), Follow.follower_id.in_(followed), Follow.status == "accepted")
             .group_by(Follow.followed_id)
         ).all()
         mutual = {fid: n for fid, n in rows}
@@ -453,20 +590,33 @@ def following(user: User = Depends(current_user), db: Session = Depends(get_db))
     return db.scalars(
         select(User)
         .join(Follow, Follow.followed_id == User.id)
-        .where(Follow.follower_id == user.id)
+        .where(Follow.follower_id == user.id, Follow.status == "accepted")
         .order_by(User.display_name)
     ).all()
 
 
-@app.post("/users/{username}/follow", status_code=204)
-def follow(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+@app.post("/users/{username}/follow", response_model=schemas.FollowOut)
+def follow(
+    username: str,
+    data: schemas.FollowIn | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Cuenta abierta: sigue directo. Privada: queda pendiente, salvo con el link secreto (k)."""
     target = get_user_by_username(db, username)
     if target.id == user.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No podes seguirte a vos mismo")
-    if db.get(Follow, (user.id, target.id)) is None:
-        db.add(Follow(follower_id=user.id, followed_id=target.id))
-        db.commit()
-    return Response(status_code=204)
+    wanted = "accepted"
+    if target.account_private and not valid_share_key(target, data.k if data else None):
+        wanted = "pending"
+    f = follow_row(db, user.id, target.id)
+    if f is None:
+        f = Follow(follower_id=user.id, followed_id=target.id, status=wanted)
+        db.add(f)
+    elif f.status == "pending" and wanted == "accepted":
+        f.status = "accepted"
+    db.commit()
+    return {"status": f.status}
 
 
 @app.delete("/users/{username}/follow", status_code=204)
@@ -479,9 +629,19 @@ def unfollow(username: str, user: User = Depends(current_user), db: Session = De
     return Response(status_code=204)
 
 
-@app.get("/users/{username}", response_model=schemas.UserOut)
+@app.get("/users/{username}", response_model=schemas.ProfileOut)
 def get_user(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return get_user_by_username(db, username)
+    target = get_user_by_username(db, username)
+    mine = follow_row(db, user.id, target.id)
+    theirs = follow_row(db, target.id, user.id)
+    return schemas.ProfileOut(
+        id=target.id, username=target.username, display_name=target.display_name,
+        avatar_filename=target.avatar_filename,
+        private=target.account_private,
+        can_view=can_view(db, user, target),
+        follow_status=mine.status if mine else None,
+        follows_me=theirs is not None and theirs.status == "accepted",
+    )
 
 
 @app.get("/users/{username}/wishes", response_model=list[schemas.WishPublicOut])
@@ -489,6 +649,7 @@ def user_wishes(username: str, user: User = Depends(current_user), db: Session =
     target = get_user_by_username(db, username)
     if target.id == user.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Para tu lista usa /wishes/mine")
+    require_view(db, user, target)
     wishes = db.scalars(
         select(Wish)
         .where(Wish.owner_id == target.id, Wish.status == "active")
@@ -619,10 +780,11 @@ async def wish_image_from_url(
 
 # ---------- lista publica y vista previa para compartir ----------
 
-def public_user(db: Session, username: str) -> User:
+def public_user(db: Session, username: str, k: str | None = None) -> User:
+    """Lista que se puede ver sin cuenta: publica, o privada con el link secreto."""
     username = username.lower()
     user = db.scalar(select(User).where(User.username == username)) if USERNAME_RE.match(username) else None
-    if user is None or not user.list_public:
+    if user is None or not can_view(db, None, user, k):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Lista no encontrada o privada")
     return user
 
@@ -649,8 +811,8 @@ def base_url(request: Request) -> str:
 
 
 @app.get("/public/users/{username}", response_model=schemas.PublicListOut)
-def public_list(username: str, db: Session = Depends(get_db)):
-    user = public_user(db, username)
+def public_list(username: str, k: str | None = None, db: Session = Depends(get_db)):
+    user = public_user(db, username, k)
     wishes = active_wishes(db, user)
     reserved = holding_reservations(db, [w.id for w in wishes])
     return schemas.PublicListOut(
@@ -673,8 +835,8 @@ def _card_version(user: User, wishes: list[Wish]) -> str:
 
 
 @app.get("/share/{username}/og.jpg")
-def share_image(username: str, db: Session = Depends(get_db)):
-    user = public_user(db, username)
+def share_image(username: str, k: str | None = None, db: Session = Depends(get_db)):
+    user = public_user(db, username, k)
     wishes = active_wishes(db, user)
     content = ogcard.render(user, len(wishes), [w.image_filename for w in wishes if w.image_filename])
     return Response(content, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=600"})
@@ -705,10 +867,12 @@ SHARE_TEMPLATE = """<!DOCTYPE html>
 
 
 @app.get("/share/{username}", response_class=HTMLResponse)
-def share_page(username: str, request: Request, db: Session = Depends(get_db)):
+def share_page(username: str, request: Request, k: str | None = None, db: Session = Depends(get_db)):
     base = base_url(request)
+    if k is not None and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", k):
+        k = None
     try:
-        user = public_user(db, username)
+        user = public_user(db, username, k)
     except HTTPException:
         # La web muestra "no existe o es privada" (o la lista, si quien entra tiene cuenta)
         name = username.lower()
@@ -725,7 +889,8 @@ def share_page(username: str, request: Request, db: Session = Depends(get_db)):
     count = "1 deseo" if n == 1 else f"{n} deseos"
     title = f"Lista de deseos de {name}"
     desc = f"{count}. Mir\u00e1 qu\u00e9 le gustar\u00eda y reserv\u00e1 un regalo sin repetir."
-    image = f"{base}/api/share/{user.username}/og.jpg?v={_card_version(user, wishes)}"
+    kq = f"&k={k}" if user.account_private else ""
+    image = f"{base}/api/share/{user.username}/og.jpg?v={_card_version(user, wishes)}{kq}"
     image_tags = "\n".join([
         f'<meta property="og:image" content="{html.escape(image)}">',
         '<meta property="og:image:type" content="image/jpeg">',
@@ -733,9 +898,10 @@ def share_page(username: str, request: Request, db: Session = Depends(get_db)):
         '<meta property="og:image:height" content="630">',
         f'<meta property="og:image:alt" content="{html.escape(title)}">',
     ])
-    spa = f"/#/l/{user.username}"
+    spa = f"/#/l/{user.username}" + (f"?k={k}" if user.account_private else "")
+    canonical = f"{base}/l/{user.username}" + (f"?k={k}" if user.account_private else "")
     page = SHARE_TEMPLATE.format(
-        title=html.escape(title), desc=html.escape(desc), url=html.escape(f"{base}/l/{user.username}"),
+        title=html.escape(title), desc=html.escape(desc), url=html.escape(canonical),
         image_tags=image_tags, card="summary_large_image", spa=html.escape(spa), spa_js=f'"{spa}"',
     )
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})

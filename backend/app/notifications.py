@@ -156,7 +156,8 @@ def notify_admins_signup(user: User, total_users: int) -> int:
     if not ADMIN_EMAILS:
         return 0
     when = now_utc().astimezone(timezone(timedelta(hours=-3))).strftime("%d/%m/%Y %H:%M")
-    privacy = "p\u00fablica" if user.list_public else "solo usuarios registrados"
+    privacy = {"public": "p\u00fablica", "registered": "solo usuarios registrados",
+               "private": "privada"}.get(user.privacy, user.privacy)
     for admin in ADMIN_EMAILS:
         msg = mailer.build(
             to=admin,

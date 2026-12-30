@@ -130,6 +130,26 @@ docker run --rm -v regalos_uploads:/data -v "$PWD":/backup alpine tar czf /backu
 - El nombre para mostrar no es unico. En la busqueda de Personas se ve la foto, el @usuario,
   si esa persona te sigue y cuantas de las que seguis la siguen; el @usuario exacto sale primero.
 
+## Privacidad de la cuenta
+
+Se elige al registrarse y se cambia en Mi perfil:
+
+| Nivel | Quien ve la lista | En la busqueda |
+|---|---|---|
+| Publica | cualquiera con el link, sin cuenta | si |
+| Solo registrados | cualquier usuario con sesion | si |
+| Privada | seguidores aprobados y quien tenga el link secreto | no |
+
+- **Privada**: seguir queda como solicitud (Personas > Solicitudes, con contador en el menu).
+  El link secreto (`/l/usuario?k=...`, en Mi lista) muestra la lista sin cuenta; quien entra o
+  se registra desde ese link queda siguiendo sin aprobacion. "Generar uno nuevo" invalida el
+  anterior; los seguidores siguen viendo.
+- Estar en el mismo grupo de amigo invisible no da acceso a una lista privada: hay que pedir.
+- Sacar a alguien de "Te siguen" le quita el acceso (sus reservas hechas siguen siendo suyas).
+- Pasar de privada a publica/registrados acepta las solicitudes pendientes.
+- El control esta en el backend (`can_view` en `main.py`): perfil, deseos, reservar, lista
+  publica, pagina para WhatsApp y su imagen. Tests en `tests/test_privacy.py`.
+
 ## Fotos
 
 - Una foto por deseo y un avatar por usuario (sin avatar se muestran las iniciales).

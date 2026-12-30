@@ -54,8 +54,8 @@ def test_full_flow(client):
     # beto busca y sigue a ana
     res = client.get("/users/search?q=an", headers=beto).json()
     assert [u["username"] for u in res] == ["ana"] and res[0]["following"] is False
-    assert client.post("/users/ana/follow", headers=beto).status_code == 204
-    assert client.post("/users/ana/follow", headers=beto).status_code == 204  # idempotente
+    assert client.post("/users/ana/follow", headers=beto).json() == {"status": "accepted"}
+    assert client.post("/users/ana/follow", headers=beto).json() == {"status": "accepted"}  # idempotente
     assert [u["username"] for u in client.get("/following", headers=beto).json()] == ["ana"]
     assert client.post("/users/beto/follow", headers=beto).status_code == 400
 
