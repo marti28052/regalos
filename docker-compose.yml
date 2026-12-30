@@ -38,6 +38,8 @@ services:
       MAIL_FROM: ${MAIL_FROM:-Concedido <no-reply@localhost>}
       REMINDER_HOURS_BEFORE: ${REMINDER_HOURS_BEFORE:-24}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      ADMIN_ALLOW_IPS: ${ADMIN_ALLOW_IPS:-}
+      ADMIN_SESSION_MINUTES: ${ADMIN_SESSION_MINUTES:-30}
     volumes:
       - uploads:/data/uploads
     depends_on:
@@ -65,6 +67,7 @@ services:
       GEOIP_APPLE_RELAY: ${GEOIP_APPLE_RELAY:-1}
       REAL_IP_FROM: ${REAL_IP_FROM:-}
       REAL_IP_HEADER: ${REAL_IP_HEADER:-X-Forwarded-For}
+      ADMIN_ALLOW_IPS: ${ADMIN_ALLOW_IPS:-}
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"

@@ -207,10 +207,28 @@ def allow_email_taken_notice(email: str) -> bool:
     return True
 
 
+ADMIN_CODE_MAX_FAILS = 5  # por 15 minutos
+_admin_code = SlidingWindow(15 * 60)
+
+
+def check_admin_code(user_id: int) -> None:
+    wait = _admin_code.retry_after(user_id, ADMIN_CODE_MAX_FAILS, time.monotonic())
+    if wait:
+        raise _too_many(wait)
+
+
+def record_admin_code_failure(user_id: int) -> None:
+    _admin_code.add(user_id, time.monotonic())
+
+
+def reset_admin_code(user_id: int) -> None:
+    _admin_code.reset(user_id)
+
+
 def reset_all() -> None:
     """Para tests."""
     for w in (_pair_fails, _ip_fails, _user_fails, _registrations, _forgot_ip, _forgot_email, _resend,
-              _username_check, _email_taken):
+              _username_check, _email_taken, _admin_code):
         w.clear()
     with _locks_mutex:
         _locks.clear()

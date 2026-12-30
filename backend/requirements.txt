@@ -7,3 +7,5 @@ pyjwt==2.10.1
 python-multipart==0.0.20
 pillow==11.0.0
 httpx==0.28.1
+pyotp==2.9.0
+qrcode[pil]==8.0

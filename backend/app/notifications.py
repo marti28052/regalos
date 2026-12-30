@@ -176,7 +176,7 @@ def consume_verification_token(db: Session, token: str) -> User | None:
 
 def can_notify(user: User) -> bool:
     """Avisos automaticos solo a mails confirmados que no los apagaron."""
-    return user.notify_email and user.email_verified_at is not None
+    return user.notify_email and user.email_verified_at is not None and user.suspended_at is None
 
 
 # ---------- avisos a administradores ----------

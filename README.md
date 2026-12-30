@@ -166,6 +166,31 @@ Se elige al registrarse y se cambia en Mi perfil:
   Tocando la foto se abre la galeria (flechas, teclado o deslizar). Las fotos unicas de antes
   pasan solas a la galeria al arrancar.
 
+## Panel de administracion (/admin)
+
+1. Marcar tu usuario como admin (solo se puede desde el servidor):
+   ```
+   docker compose exec backend python -m app.cli make-admin martin
+   ```
+   Otros comandos: `remove-admin <usuario>`, `reset-2fa <usuario>` (si perdes el autenticador),
+   `list-admins`.
+2. Entrar a `https://concedido.com.ar/admin/` **desde la red privada** (LAN o VPN) o desde una IP
+   de `ADMIN_ALLOW_IPS`. Desde cualquier otro lado `/admin` y `/api/admin/` dan 404 (lo corta el
+   proxy y lo vuelve a controlar el backend).
+3. Usuario y contrasena de siempre + codigo de Google Authenticator (la primera vez se escanea un QR).
+   La sesion del panel dura `ADMIN_SESSION_MINUTES` (30). Hay limite de intentos del codigo.
+
+Que se puede hacer: estadisticas, buscar usuarios (usuario, nombre o mail; filtros sin confirmar,
+suspendidos, admins), suspender/reactivar (no puede entrar, sus sesiones dejan de valer y su lista
+no se ve), mandar mail de nueva contrasena, marcar el mail como confirmado y eliminar la cuenta
+(hay que escribir el usuario; sus grupos de amigo invisible pasan a otro miembro).
+El panel **no muestra contenido** (deseos, fotos, reservas): solo datos de la cuenta y cantidades.
+A otro admin no se lo puede suspender ni borrar desde el panel. Todo queda en el **Registro**
+(fecha, admin, accion, usuario, IP).
+
+Ojo: si algun dia el proxy queda detras de un balanceador, hay que configurar `REAL_IP_FROM`;
+si no, todo el trafico llega desde una IP privada y el panel quedaria abierto.
+
 ## Fotos
 
 - Una foto por deseo y un avatar por usuario (sin avatar se muestran las iniciales).

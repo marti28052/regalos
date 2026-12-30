@@ -36,6 +36,13 @@ NEW_COLUMNS = [
     ("follows", "status", "VARCHAR(10) NOT NULL DEFAULT 'accepted'"),
     ("wishes", "archived_at", "TIMESTAMP WITH TIME ZONE"),
     ("wishes", "position", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "last_login_at", "TIMESTAMP WITH TIME ZONE"),
+    ("users", "is_admin", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("users", "suspended_at", "TIMESTAMP WITH TIME ZONE"),
+    ("users", "suspended_reason", "VARCHAR(300)"),
+    ("users", "totp_secret", "VARCHAR(64)"),
+    ("users", "totp_enabled", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("users", "totp_last_step", "INTEGER"),
 ]
 
 # Al agregar estas columnas a una base existente, se completan los datos viejos.
@@ -101,8 +108,10 @@ app = FastAPI(title="Concedido API", lifespan=lifespan)
 
 
 from .groups import router as groups_router  # noqa: E402
+from .admin import router as admin_router  # noqa: E402
 
 app.include_router(groups_router)
+app.include_router(admin_router)
 
 
 # ---------- helpers ----------
@@ -135,9 +144,12 @@ def holding_reservations(db: Session, wish_ids: list[int]) -> dict[int, Reservat
     return result
 
 
+SUSPENDED = "Esta cuenta est\u00e1 suspendida."
+
+
 def get_user_by_username(db: Session, username: str) -> User:
     user = db.scalar(select(User).where(User.username == username.lower()))
-    if user is None:
+    if user is None or user.suspended_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario no encontrado")
     return user
 
@@ -159,6 +171,8 @@ def can_view(db: Session, viewer: User | None, owner: User, k: str | None = None
     """Quien puede ver los deseos de owner."""
     if viewer is not None and viewer.id == owner.id:
         return True
+    if owner.suspended_at is not None:
+        return False
     if owner.account_private:
         if valid_share_key(owner, k):
             return True
@@ -311,6 +325,10 @@ def login(data: schemas.LoginIn, request: Request, db: Session = Depends(get_db)
         ratelimit.record_login_failure(ip, username)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario o clave incorrectos")
     ratelimit.record_login_success(ip, username)
+    if user.suspended_at is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, SUSPENDED)
+    user.last_login_at = now_utc()
+    db.commit()
     return schemas.TokenOut(access_token=create_token(user.id))
 
 
@@ -720,7 +738,7 @@ def search_users(q: str, user: User = Depends(current_user), db: Session = Depen
     like = f"%{q}%"
     users = db.scalars(
         select(User)
-        .where(User.id != user.id, User.account_private.is_(False),
+        .where(User.id != user.id, User.account_private.is_(False), User.suspended_at.is_(None),
                or_(User.username.ilike(like), User.display_name.ilike(like)))
         .order_by(User.username)
         .limit(50)

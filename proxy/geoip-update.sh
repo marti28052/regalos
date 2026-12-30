@@ -25,7 +25,7 @@ APPLE="${GEOIP_APPLE_RELAY:-1}"
 APPLE_URL="${GEOIP_APPLE_RELAY_URL:-https://mask-api.icloud.com/egress-ip-ranges.csv}"
 COUNTRIES=$(printf '%s' "${GEOIP_ALLOW_COUNTRIES:-}" | tr 'A-Z,' 'a-z ')
 COUNTRIES=$(echo $COUNTRIES)
-EXTRA=$(printf '%s' "${GEOIP_ALLOW_IPS:-}" | tr ',' ' ')
+EXTRA=$(printf '%s %s' "${GEOIP_ALLOW_IPS:-}" "${ADMIN_ALLOW_IPS:-}" | tr ',' ' ')
 
 mkdir -p "$OUT_DIR" "$CACHE"
 TMP=$(mktemp)

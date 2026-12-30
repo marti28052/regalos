@@ -5,6 +5,8 @@
 # La app ademas cuenta intentos fallidos (ver backend/app/ratelimit.py).
 # GeoIP: define $geo_allowed (ver geoip-update y GEOIP_ALLOW_COUNTRIES)
 include /etc/nginx/geoip/geo.conf;
+# Panel de admin: define $admin_allowed (red privada + ADMIN_ALLOW_IPS)
+include /etc/nginx/geoip/admin.conf;
 # Respuesta para bloqueados: JSON para la API (la app ya abierta), HTML para el resto
 map $request_uri $geo_blocked_page {
     ~^/api/  geo-blocked.json;
@@ -75,6 +77,32 @@ server {
 
     # Somos el borde: X-Forwarded-For se PISA con la IP real (no se agrega a lo que
     # mande el cliente), asi nadie puede falsear su IP para esquivar los limites.
+    # Panel de admin: fuera de la red permitida no existe (404)
+    location ^~ /admin {
+        if ($admin_allowed = 0) {
+            return 404;
+        }
+        proxy_pass http://frontend:80;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location ^~ /api/admin/ {
+        if ($admin_allowed = 0) {
+            return 404;
+        }
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://frontend:80;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
     location /api/auth/ {
         limit_req zone=auth burst=10 nodelay;
         proxy_pass http://frontend:80;

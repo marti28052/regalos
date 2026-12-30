@@ -33,6 +33,31 @@ class User(Base):
     # None = mail sin confirmar
     email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # administracion: is_admin solo se cambia con el comando app.cli (nunca desde la web)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    suspended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspended_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    # 2FA del panel de admin (TOTP); totp_enabled se activa al confirmar el primer codigo
+    totp_secret: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    totp_last_step: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class AdminAction(Base):
+    """Registro de lo que hace un admin (sin FK al usuario afectado: puede haberse borrado)."""
+
+    __tablename__ = "admin_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    admin_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    admin_username: Mapped[str] = mapped_column(String(30))
+    action: Mapped[str] = mapped_column(String(40))
+    target_user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    target_username: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    detail: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    ip: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
 class Follow(Base):

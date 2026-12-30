@@ -51,4 +51,6 @@ def current_user(
     user = db.get(User, user_id)
     if user is None:
         raise unauthorized
+    if user.suspended_at is not None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Esta cuenta est\u00e1 suspendida.")
     return user
