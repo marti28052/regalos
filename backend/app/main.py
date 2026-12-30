@@ -359,7 +359,7 @@ def update_me(data: schemas.MeUpdate, user: User = Depends(current_user), db: Se
 def my_share_link(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     url = f"{base_url(request)}/l/{user.username}"
     if user.account_private:
-        return {"url": f"{url}?k={ensure_share_token(db, user)}", "secret": True}
+        return {"url": f"{base_url(request)}/s/{ensure_share_token(db, user)}", "secret": True}
     return {"url": url, "secret": False}
 
 
@@ -866,31 +866,28 @@ SHARE_TEMPLATE = """<!DOCTYPE html>
 """
 
 
-@app.get("/share/{username}", response_class=HTMLResponse)
-def share_page(username: str, request: Request, k: str | None = None, db: Session = Depends(get_db)):
-    base = base_url(request)
-    if k is not None and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", k):
-        k = None
-    try:
-        user = public_user(db, username, k)
-    except HTTPException:
-        # La web muestra "no existe o es privada" (o la lista, si quien entra tiene cuenta)
-        name = username.lower()
-        spa = f"/#/l/{name}" if USERNAME_RE.match(name) else "/"
-        page = SHARE_TEMPLATE.format(
-            title="Concedido", desc="Tu deseo, mi regalo. Listas de deseos para regalar sin repetir.", url=html.escape(base + "/"),
-            image_tags="", card="summary", spa=html.escape(spa), spa_js=f'"{spa}"',
-        )
-        return HTMLResponse(page, status_code=404)
+def db_session_of(obj) -> Session:
+    from sqlalchemy.orm import object_session
+    return object_session(obj)
 
-    wishes = active_wishes(db, user)
+
+def render_share(user: User, base: str, k: str | None = None) -> HTMLResponse:
+    """Pagina con Open Graph (WhatsApp) que salta a la web. Con k es la del link secreto."""
+    wishes = active_wishes(db_session_of(user), user)
     name = user.display_name.strip()
     n = len(wishes)
     count = "1 deseo" if n == 1 else f"{n} deseos"
     title = f"Lista de deseos de {name}"
     desc = f"{count}. Mir\u00e1 qu\u00e9 le gustar\u00eda y reserv\u00e1 un regalo sin repetir."
-    kq = f"&k={k}" if user.account_private else ""
-    image = f"{base}/api/share/{user.username}/og.jpg?v={_card_version(user, wishes)}{kq}"
+    v = _card_version(user, wishes)
+    if k:
+        image = f"{base}/api/share-secret/{k}/og.jpg?v={v}"
+        canonical = f"{base}/s/{k}"
+        spa = f"/#/s/{k}"
+    else:
+        image = f"{base}/api/share/{user.username}/og.jpg?v={v}"
+        canonical = f"{base}/l/{user.username}"
+        spa = f"/#/l/{user.username}"
     image_tags = "\n".join([
         f'<meta property="og:image" content="{html.escape(image)}">',
         '<meta property="og:image:type" content="image/jpeg">',
@@ -898,13 +895,72 @@ def share_page(username: str, request: Request, k: str | None = None, db: Sessio
         '<meta property="og:image:height" content="630">',
         f'<meta property="og:image:alt" content="{html.escape(title)}">',
     ])
-    spa = f"/#/l/{user.username}" + (f"?k={k}" if user.account_private else "")
-    canonical = f"{base}/l/{user.username}" + (f"?k={k}" if user.account_private else "")
     page = SHARE_TEMPLATE.format(
         title=html.escape(title), desc=html.escape(desc), url=html.escape(canonical),
         image_tags=image_tags, card="summary_large_image", spa=html.escape(spa), spa_js=f'"{spa}"',
     )
-    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+    headers = {"Cache-Control": "no-cache"}
+    if k:
+        headers["X-Robots-Tag"] = "noindex, nofollow"
+    return HTMLResponse(page, headers=headers)
+
+
+def share_not_found(base: str, spa: str) -> HTMLResponse:
+    page = SHARE_TEMPLATE.format(
+        title="Concedido", desc="Tu deseo, mi regalo. Listas de deseos para regalar sin repetir.", url=html.escape(base + "/"),
+        image_tags="", card="summary", spa=html.escape(spa), spa_js=f'"{spa}"',
+    )
+    return HTMLResponse(page, status_code=404)
+
+
+SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def user_by_secret(db: Session, token: str) -> User:
+    """Dueno de un link secreto (solo cuentas privadas; las abiertas usan /l/usuario)."""
+    user = db.scalar(select(User).where(User.share_token == token)) if SECRET_RE.match(token) else None
+    if user is None or not user.account_private or not valid_share_key(user, token):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Lista no encontrada o privada")
+    return user
+
+
+@app.get("/share/{username}", response_class=HTMLResponse)
+def share_page(username: str, request: Request, k: str | None = None, db: Session = Depends(get_db)):
+    base = base_url(request)
+    if k is not None and not SECRET_RE.match(k):
+        k = None
+    try:
+        user = public_user(db, username, k)
+    except HTTPException:
+        # La web muestra "no existe o es privada" (o la lista, si quien entra tiene cuenta)
+        name = username.lower()
+        return share_not_found(base, f"/#/l/{name}" if USERNAME_RE.match(name) else "/")
+    # links viejos /l/usuario?k=... siguen andando y pasan al formato nuevo
+    return render_share(user, base, k if user.account_private else None)
+
+
+@app.get("/share-secret/{token}", response_class=HTMLResponse)
+def share_secret_page(token: str, request: Request, db: Session = Depends(get_db)):
+    base = base_url(request)
+    try:
+        user = user_by_secret(db, token)
+    except HTTPException:
+        return share_not_found(base, "/#/s/invalido")
+    return render_share(user, base, token)
+
+
+@app.get("/share-secret/{token}/og.jpg")
+def share_secret_image(token: str, db: Session = Depends(get_db)):
+    user = user_by_secret(db, token)
+    wishes = active_wishes(db, user)
+    content = ogcard.render(user, len(wishes), [w.image_filename for w in wishes if w.image_filename])
+    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+
+
+@app.get("/public/s/{token}", response_model=schemas.PublicListOut)
+def public_list_secret(token: str, db: Session = Depends(get_db)):
+    user = user_by_secret(db, token)
+    return public_list(user.username, token, db)
 
 
 @app.get("/share-invite/{code}", response_class=HTMLResponse)

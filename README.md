@@ -141,7 +141,8 @@ Se elige al registrarse y se cambia en Mi perfil:
 | Privada | seguidores aprobados y quien tenga el link secreto | no |
 
 - **Privada**: seguir queda como solicitud (Personas > Solicitudes, con contador en el menu).
-  El link secreto (`/l/usuario?k=...`, en Mi lista) muestra la lista sin cuenta; quien entra o
+  El link secreto (`/s/<clave>`, en Mi lista; no lleva el usuario y la clave es aleatoria de
+  128 bits) muestra la lista sin cuenta. Al abrirlo la clave sale de la barra del navegador; quien entra o
   se registra desde ese link queda siguiendo sin aprobacion. "Generar uno nuevo" invalida el
   anterior; los seguidores siguen viendo.
 - Estar en el mismo grupo de amigo invisible no da acceso a una lista privada: hay que pedir.

@@ -144,6 +144,14 @@ function setPending(username, k) {
   } catch (e) { /* sin storage: se pierde el atajo, nada mas */ }
 }
 
+// Clave del link secreto que abrio alguien sin cuenta (solo en esta pestania)
+function rememberSecret(username, k) {
+  try { sessionStorage.setItem("regalos_secret_" + username, k); } catch (e) { /* sin storage */ }
+}
+function recallSecret(username) {
+  try { return sessionStorage.getItem("regalos_secret_" + username); } catch (e) { return null; }
+}
+
 function getPendingJoin() {
   try { return sessionStorage.getItem("regalos_pending_join"); } catch (e) { return null; }
 }
@@ -1370,6 +1378,36 @@ async function route() {
     return;
   }
 
+  // Link secreto de una cuenta privada: /s/<clave>. La clave no queda en la barra:
+  // se guarda en la sesion del navegador y se muestra /l/<usuario>.
+  if (page === "s" && parts[1]) {
+    const k = decodeURIComponent(parts[1]);
+    if (token && !me) await loadMe();
+    let data = null;
+    try { data = await api(`/public/s/${encodeURIComponent(k)}`); } catch (e) { /* vencido o invalido */ }
+    if (!data) {
+      document.getElementById("topbar").classList.toggle("hidden", !me);
+      if (me) updateTopbar(page);
+      view.innerHTML = `<div class="auth card"><h1>Este link ya no funciona</h1>
+        <p class="sub" style="text-align:center">Puede que lo hayan cambiado por uno nuevo. Pedile a la persona que te lo vuelva a pasar.</p>
+        <a class="button" href="#/${me ? "mine" : "login"}" style="display:block;text-align:center">${me ? "Ir a mi lista" : "Entrar"}</a></div>`;
+      return;
+    }
+    const username = data.user.username;
+    if (me) {
+      if (username !== me.username) {
+        try { await api(`/users/${encodeURIComponent(username)}/follow`, { method: "POST", body: { k } }); } catch (e) { /* nada */ }
+      }
+      location.replace("#/u/" + encodeURIComponent(username));
+      return;
+    }
+    rememberSecret(username, k);
+    history.replaceState(null, "", location.pathname.replace(/\/s\/[^/]+\/?$/, "/") + "#/l/" + encodeURIComponent(username));
+    document.getElementById("topbar").classList.add("hidden");
+    await renderPublic(username, k);
+    return;
+  }
+
   // Lista publica: /l/<usuario> (llega desde el link compartido)
   if (page === "l" && parts[1]) {
     const username = decodeURIComponent(parts[1]).toLowerCase();
@@ -1385,7 +1423,7 @@ async function route() {
       return;
     }
     document.getElementById("topbar").classList.add("hidden");
-    await renderPublic(username, k);
+    await renderPublic(username, k || recallSecret(username));
     return;
   }
 

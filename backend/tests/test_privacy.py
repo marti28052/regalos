@@ -34,7 +34,7 @@ def wish(c, h, title="Auriculares"):
 def secret_k(c, h):
     link = c.get("/me/share-link", headers=h).json()
     assert link["secret"] is True
-    return parse_qs(urlparse(link["url"]).query)["k"][0]
+    return urlparse(link["url"]).path.rsplit("/", 1)[1]
 
 
 def test_private_account_hidden_and_locked(client):
@@ -99,14 +99,26 @@ def test_secret_link(client):
     nuevo = reg(client, "nuevo")
     wish(client, pri)
     k = secret_k(client, pri)
-    assert client.get("/me/share-link", headers=pri).json()["url"].endswith(f"/l/priva?k={k}")
+    url = client.get("/me/share-link", headers=pri).json()["url"]
+    assert url == f"http://testserver/s/{k}" and "priva" not in url and len(k) >= 22
+
+    # link nuevo /s/<clave>: lista, pagina para WhatsApp e imagen, sin el usuario en las URLs
+    s = client.get(f"/public/s/{k}")
+    assert s.status_code == 200 and s.json()["user"]["username"] == "priva"
+    page = client.get(f"/share-secret/{k}")
+    assert page.status_code == 200 and "noindex" in page.headers.get("x-robots-tag", "")
+    assert f"/api/share-secret/{k}/og.jpg" in page.text and f"/#/s/{k}" in page.text
+    assert "/l/priva" not in page.text and "share/priva" not in page.text
+    assert client.get(f"/share-secret/{k}/og.jpg").status_code == 200
+    assert client.get("/public/s/" + "x" * 22).status_code == 404
+    assert client.get("/share-secret/" + "x" * 22).status_code == 404
 
     # sin cuenta con el link: ve la lista y la tarjeta de WhatsApp
     pub = client.get("/public/users/priva", params={"k": k})
     assert pub.status_code == 200 and len(pub.json()["wishes"]) == 1
+    # links viejos /l/usuario?k= siguen andando y pasan al formato nuevo
     page = client.get("/share/priva", params={"k": k})
-    assert page.status_code == 200
-    assert f"og.jpg?v=" in page.text and f"&amp;k={k}" in page.text and f"/#/l/priva?k={k}" in page.text
+    assert page.status_code == 200 and f"/#/s/{k}" in page.text
     assert client.get("/share/priva/og.jpg", params={"k": k}).status_code == 200
 
     # con cuenta + link: queda siguiendo sin aprobacion
@@ -115,9 +127,11 @@ def test_secret_link(client):
 
     # regenerar: el link viejo deja de andar, los seguidores siguen viendo
     rot = client.post("/me/share-link/rotate", headers=pri).json()
-    k2 = parse_qs(urlparse(rot["url"]).query)["k"][0]
+    k2 = urlparse(rot["url"]).path.rsplit("/", 1)[1]
     assert k2 != k
     assert client.get("/public/users/priva", params={"k": k}).status_code == 404
+    assert client.get(f"/public/s/{k}").status_code == 404
+    assert client.get(f"/public/s/{k2}").status_code == 200
     assert client.get("/public/users/priva", params={"k": k2}).status_code == 200
     assert client.get("/users/priva/wishes", headers=nuevo).status_code == 200
     otro = reg(client, "otro")
@@ -135,6 +149,8 @@ def test_privacy_changes(client):
     assert client.get("/public/users/yo1").status_code == 200
     assert client.get("/me/share-link", headers=yo).json() == {
         "url": "http://testserver/l/yo1", "secret": False}
+    # con la cuenta abierta el link secreto no se usa
+    assert client.get("/public/s/" + "y" * 22).status_code == 404
 
     # solo registrados: sin cuenta no, con cuenta si
     me = client.patch("/me", json={"privacy": "registered"}, headers=yo).json()
