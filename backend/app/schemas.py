@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from .images import image_url as build_image_url
 
@@ -11,6 +11,12 @@ EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 class RegisterIn(BaseModel):
     username: str = Field(pattern=USERNAME_RE)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _norm_username(cls, v):
+        return v.strip().lstrip("@").lower() if isinstance(v, str) else v
+
     display_name: str = Field(min_length=1, max_length=100)
     email: str = Field(pattern=EMAIL_RE, max_length=255)
     password: str = Field(min_length=8, max_length=64)
@@ -75,6 +81,14 @@ class ResetIn(BaseModel):
 
 class UserSearchOut(UserOut):
     following: bool
+    follows_me: bool = False
+    # cuantas de las personas que sigo tambien siguen a este usuario
+    mutual: int = 0
+
+
+class UsernameCheckOut(BaseModel):
+    available: bool
+    detail: str
 
 
 class WishIn(BaseModel):

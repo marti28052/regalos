@@ -119,6 +119,17 @@ docker compose exec db pg_dump -U regalos regalos > backup.sql
 docker run --rm -v regalos_uploads:/data -v "$PWD":/backup alpine tar czf /backup/uploads.tgz -C /data .
 ```
 
+## Usuarios
+
+- El @usuario es unico, en minusculas (se normaliza: `@Martin` -> `martin`) y publico.
+  Al registrarse se avisa mientras se escribe si esta disponible (`GET /auth/check-username`).
+- Usuarios reservados (admin, soporte, concedido..., ver `backend/app/usernames.py`):
+  no se pueden registrar, para que nadie se haga pasar por el sitio.
+- Mail repetido: el mensaje no confirma de quien es la cuenta, y al duenio del mail le
+  llega un aviso "Intentaron crear una cuenta con tu mail" (como mucho uno por hora).
+- El nombre para mostrar no es unico. En la busqueda de Personas se ve la foto, el @usuario,
+  si esa persona te sigue y cuantas de las que seguis la siguen; el @usuario exacto sale primero.
+
 ## Fotos
 
 - Una foto por deseo y un avatar por usuario (sin avatar se muestran las iniciales).

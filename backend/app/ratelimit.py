@@ -39,6 +39,8 @@ FORGOT_MAX_PER_IP = _env_int("FORGOT_MAX_PER_IP", 10)
 FORGOT_MAX_PER_EMAIL = _env_int("FORGOT_MAX_PER_EMAIL", 3)
 FORGOT_WINDOW = 60 * 60
 RESEND_MAX_PER_USER = _env_int("RESEND_VERIFICATION_MAX", 3)
+USERNAME_CHECK_MAX_PER_IP = _env_int("USERNAME_CHECK_MAX", 120)  # por 10 minutos
+EMAIL_TAKEN_NOTICE_PER_EMAIL = 1  # por hora
 
 MAX_KEYS = 100_000  # tope de memoria: si se supera se limpia lo vencido
 
@@ -102,6 +104,8 @@ _registrations = SlidingWindow(REGISTER_WINDOW)
 _forgot_ip = SlidingWindow(FORGOT_WINDOW)
 _forgot_email = SlidingWindow(FORGOT_WINDOW)
 _resend = SlidingWindow(60 * 60)
+_username_check = SlidingWindow(10 * 60)
+_email_taken = SlidingWindow(60 * 60)
 _locks: dict[str, float] = {}  # par ip|usuario -> hasta cuando esta bloqueado
 _locks_mutex = threading.Lock()
 
@@ -186,9 +190,27 @@ def check_resend_verification(user_id: int) -> None:
     _resend.add(key, now)
 
 
+def check_username_lookup(ip: str) -> None:
+    now = time.monotonic()
+    wait = _username_check.retry_after(ip, USERNAME_CHECK_MAX_PER_IP, now)
+    if wait:
+        raise _too_many(wait)
+    _username_check.add(ip, now)
+
+
+def allow_email_taken_notice(email: str) -> bool:
+    """Como mucho un aviso por hora por mail (alguien intento registrarse con el)."""
+    now = time.monotonic()
+    if _email_taken.retry_after(email, EMAIL_TAKEN_NOTICE_PER_EMAIL, now):
+        return False
+    _email_taken.add(email, now)
+    return True
+
+
 def reset_all() -> None:
     """Para tests."""
-    for w in (_pair_fails, _ip_fails, _user_fails, _registrations, _forgot_ip, _forgot_email, _resend):
+    for w in (_pair_fails, _ip_fails, _user_fails, _registrations, _forgot_ip, _forgot_email, _resend,
+              _username_check, _email_taken):
         w.clear()
     with _locks_mutex:
         _locks.clear()

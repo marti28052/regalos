@@ -187,8 +187,9 @@ function renderAuth(mode) {
         : "Tu deseo, mi regalo"}</p>
       <form id="authForm">
         <label>Usuario
-          <input name="username" required autocomplete="username" placeholder="ej: martin">
+          <input name="username" required autocomplete="username" placeholder="ej: martin" autocapitalize="none" spellcheck="false">
         </label>
+        ${isLogin ? "" : `<div class="field-hint" id="userHint">Es tu @usuario: \u00fanico y p\u00fablico, as\u00ed te encuentran.</div>`}
         ${isLogin ? "" : `
         <label>Nombre para mostrar <input name="display_name" required></label>
         <label>Email <input name="email" type="email" required autocomplete="email"></label>
@@ -214,10 +215,12 @@ function renderAuth(mode) {
       </div>
     </div>`;
 
+  if (!isLogin) bindUsernameCheck(document.querySelector('#authForm input[name="username"]'), document.getElementById("userHint"));
+
   document.getElementById("authForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const data = formData(ev.target);
-    if (data.username) data.username = data.username.toLowerCase();
+    if (data.username) data.username = data.username.trim().replace(/^@/, "").toLowerCase();
     if (!isLogin) {
       data.list_public = data.visibility !== "private";
       delete data.visibility;
@@ -232,6 +235,41 @@ function renderAuth(mode) {
       toast(e.message, true);
     }
   });
+}
+
+function bindUsernameCheck(input, hint) {
+  let timer = null;
+  let seq = 0;
+  const neutral = hint.innerHTML;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    const u = input.value.trim().replace(/^@/, "").toLowerCase();
+    if (u.length < 3) {
+      hint.className = "field-hint";
+      hint.innerHTML = neutral;
+      return;
+    }
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const r = await api("/auth/check-username?username=" + encodeURIComponent(u));
+        if (my !== seq) return;
+        hint.className = "field-hint " + (r.available ? "ok" : "bad");
+        hint.textContent = r.detail;
+      } catch (e) {
+        if (my !== seq) return;
+        hint.className = "field-hint";
+        hint.innerHTML = neutral;
+      }
+    }, 450);
+  });
+}
+
+function personSignals(u) {
+  const s = [];
+  if (u.follows_me) s.push(`<span class="badge">Te sigue</span>`);
+  if (u.mutual > 0) s.push(`<span class="mutual">${u.mutual === 1 ? "1 persona que segu\u00eds lo sigue" : u.mutual + " personas que segu\u00eds lo siguen"}</span>`);
+  return s.length ? `<div class="signals">${s.join(" ")}</div>` : "";
 }
 
 async function renderMine() {
@@ -417,7 +455,7 @@ async function renderFollowing() {
     <p class="sub">Busc\u00e1 por usuario o nombre y seguilos para tener sus listas a mano.</p>
 
     <form id="searchForm" class="search">
-      <input name="q" placeholder="Buscar..." minlength="2" required>
+      <input name="q" placeholder="Nombre o @usuario" minlength="2" required autocapitalize="none">
       <button type="submit">Buscar</button>
     </form>
     <div id="results" class="list" style="margin-top:12px"></div>
@@ -450,6 +488,7 @@ async function renderFollowing() {
           <div class="main">
             <div class="title"><a href="#/u/${encodeURIComponent(u.username)}">${esc(u.display_name)}</a></div>
             <div class="meta">@${esc(u.username)}</div>
+            ${personSignals(u)}
           </div>
           <div class="actions">
             ${u.following

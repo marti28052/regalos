@@ -12,7 +12,7 @@ from sqlalchemy import func, inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import images, linkpreview, notifications, ogcard, ratelimit, schemas
+from . import usernames, images, linkpreview, notifications, ogcard, ratelimit, schemas
 from .auth import create_token, current_user, hash_password, verify_password
 from .db import Base, engine, get_db
 from .models import Follow, Reservation, User, Wish
@@ -147,9 +147,38 @@ def health():
 
 # ---------- auth ----------
 
+USERNAME_TAKEN = "Ese usuario ya est\u00e1 tomado. Prob\u00e1 con otro."
+USERNAME_RESERVED = "Ese usuario no est\u00e1 disponible. Prob\u00e1 con otro."
+EMAIL_TAKEN = ("No pudimos crear la cuenta con ese mail. Si ya ten\u00e9s una, entr\u00e1 "
+               "o recuper\u00e1 tu contrase\u00f1a.")
+
+
+@app.get("/auth/check-username", response_model=schemas.UsernameCheckOut)
+def check_username(username: str, request: Request, db: Session = Depends(get_db)):
+    ratelimit.check_username_lookup(ratelimit.client_ip(request))
+    u = username.strip().lstrip("@").lower()
+    if not re.fullmatch(schemas.USERNAME_RE, u):
+        return {"available": False, "detail": "De 3 a 30 caracteres: letras min\u00fasculas, n\u00fameros, punto, guion o guion bajo."}
+    if usernames.is_reserved(u):
+        return {"available": False, "detail": USERNAME_RESERVED}
+    if db.scalar(select(User.id).where(User.username == u)) is not None:
+        return {"available": False, "detail": USERNAME_TAKEN}
+    return {"available": True, "detail": f"@{u} est\u00e1 disponible"}
+
+
 @app.post("/auth/register", response_model=schemas.TokenOut, status_code=201)
 def register(data: schemas.RegisterIn, request: Request, db: Session = Depends(get_db)):
     ratelimit.check_and_record_registration(ratelimit.client_ip(request))
+    if usernames.is_reserved(data.username):
+        raise HTTPException(status.HTTP_409_CONFLICT, USERNAME_RESERVED)
+    if db.scalar(select(User.id).where(User.username == data.username)) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, USERNAME_TAKEN)
+    existing = db.scalar(select(User).where(User.email == data.email.lower()))
+    if existing is not None:
+        if ratelimit.allow_email_taken_notice(existing.email):
+            base = None if notifications.PUBLIC_BASE_URL else base_url(request)
+            notifications.send_email_taken_notice(existing, base=base)
+        raise HTTPException(status.HTTP_409_CONFLICT, EMAIL_TAKEN)
     user = User(
         username=data.username.lower(),
         display_name=data.display_name.strip(),
@@ -162,7 +191,7 @@ def register(data: schemas.RegisterIn, request: Request, db: Session = Depends(g
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "El usuario o email ya existe")
+        raise HTTPException(status.HTTP_409_CONFLICT, USERNAME_TAKEN)
     total = db.scalar(select(func.count()).select_from(User)) or 0
     notifications.notify_admins_signup(user, total)
     base = None if notifications.PUBLIC_BASE_URL else base_url(request)
@@ -383,7 +412,7 @@ def mark_received(wish_id: int, user: User = Depends(current_user), db: Session 
 
 @app.get("/users/search", response_model=list[schemas.UserSearchOut])
 def search_users(q: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    q = q.strip().lower()
+    q = q.strip().lstrip("@").lower()
     if len(q) < 2:
         return []
     like = f"%{q}%"
@@ -391,16 +420,32 @@ def search_users(q: str, user: User = Depends(current_user), db: Session = Depen
         select(User)
         .where(User.id != user.id, or_(User.username.ilike(like), User.display_name.ilike(like)))
         .order_by(User.username)
-        .limit(20)
+        .limit(50)
     ).all()
+    ids = [u.id for u in users]
     followed = set(db.scalars(select(Follow.followed_id).where(Follow.follower_id == user.id)).all())
-    return [
+    follows_me = set(db.scalars(
+        select(Follow.follower_id).where(Follow.followed_id == user.id, Follow.follower_id.in_(ids))
+    ).all()) if ids else set()
+    mutual: dict[int, int] = {}
+    if ids and followed:
+        rows = db.execute(
+            select(Follow.followed_id, func.count())
+            .where(Follow.followed_id.in_(ids), Follow.follower_id.in_(followed))
+            .group_by(Follow.followed_id)
+        ).all()
+        mutual = {fid: n for fid, n in rows}
+    out = [
         schemas.UserSearchOut(
             id=u.id, username=u.username, display_name=u.display_name,
             avatar_filename=u.avatar_filename, following=u.id in followed,
+            follows_me=u.id in follows_me, mutual=mutual.get(u.id, 0),
         )
         for u in users
     ]
+    # primero el usuario exacto, despues los mas conectados conmigo
+    out.sort(key=lambda r: (r.username != q, not r.following, not r.follows_me, -r.mutual, r.username))
+    return out[:20]
 
 
 @app.get("/following", response_model=list[schemas.UserOut])

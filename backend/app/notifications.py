@@ -113,6 +113,23 @@ def send_verification_email(user: User, token: str, base: str | None = None) -> 
     mailer.send_async(msg)
 
 
+def send_email_taken_notice(user: User, base: str | None = None) -> None:
+    """Alguien intento crear una cuenta nueva con el mail de una cuenta existente."""
+    msg = mailer.build(
+        to=user.email,
+        subject="Intentaron crear una cuenta con tu mail",
+        title="¿Quisiste crear otra cuenta?",
+        paragraphs_text=[
+            f"Hola {user.display_name.strip()}, alguien intentó crear una cuenta nueva en Concedido "
+            f"con este mail, pero ya tenés una: @{user.username}.",
+            "Si fuiste vos, entrá con ese usuario. Si no recordás la contraseña, podés crear una nueva.",
+            "Si no fuiste vos, no hace falta que hagas nada: tu cuenta sigue igual.",
+        ],
+        button=("Entrar a Concedido", app_url("/#/login", base)),
+    )
+    mailer.send_async(msg)
+
+
 def consume_verification_token(db: Session, token: str) -> User | None:
     v = db.scalar(select(EmailVerification).where(EmailVerification.token_hash == _hash(token)).with_for_update())
     if v is None or v.used_at is not None or as_utc(v.expires_at) <= now_utc():
