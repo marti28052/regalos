@@ -191,6 +191,29 @@ A otro admin no se lo puede suspender ni borrar desde el panel. Todo queda en el
 Ojo: si algun dia el proxy queda detras de un balanceador, hay que configurar `REAL_IP_FROM`;
 si no, todo el trafico llega desde una IP privada y el panel quedaria abierto.
 
+## Listas para otra persona
+
+Para alguien que no usa la app (un hijo, la abuela, una mascota). En Mi lista: "+ Lista para otra
+persona" (nombre, cumpleanios opcional, privacidad; por defecto privada).
+
+- Por dentro es un usuario con `is_managed` (sin mail ni clave: nadie entra como esa lista). Tiene su
+  propio link, privacidad, link secreto, seguidores, fotos, orden y archivados, igual que una lista comun.
+- Se edita desde el selector de arriba en Mi lista (`#/lista/<usuario>`). Por API, las rutas de
+  "mi lista" aceptan el header `X-Act-As: <usuario de la lista>` si sos administrador.
+- **Quien administra ve las reservas** (que y quien). A quien reserva se le avisa en la pagina.
+- **Varios administradores**: se invita por @usuario; la invitacion aparece en Mi lista. Una lista no
+  puede quedar sin administradores; cualquiera de ellos puede eliminarla.
+- No aparecen en la busqueda de Personas: se llega por el link o desde el perfil de quien la administra.
+- Si el admin del sitio elimina una cuenta, las listas que solo administraba esa persona se borran tambien.
+
+## Talles y medidas
+
+En Mi perfil (y en los Ajustes de cada lista para otra persona): remera/camisa, pantalon, calzado,
+campera/buzo, ropa interior, anillo y "otros datos" (texto libre). Cada uno muestra hace cuanto se
+actualizo. Visibilidad: **solo usuarios con cuenta que ven la lista** (por defecto, no salen en el link
+publico sin cuenta) o **igual que la lista**. Se ven en una tarjeta arriba de la lista.
+Tambien se puede cargar el cumpleanios (se muestra dia y mes).
+
 ## Fotos
 
 - Una foto por deseo y un avatar por usuario (sin avatar se muestran las iniciales).

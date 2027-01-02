@@ -25,8 +25,8 @@ from sqlalchemy.orm import Session
 from . import images, notifications, ratelimit
 from .auth import JWT_ALG, JWT_SECRET, current_user
 from .db import get_db
-from .models import (AdminAction, Assignment, EmailVerification, Group, GroupMember, Reservation,
-                     User, Wish, WishImage)
+from .models import (AdminAction, Assignment, EmailVerification, Group, GroupMember, ListManager,
+                     Reservation, User, Wish, WishImage)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -198,6 +198,7 @@ def stats(admin: User = Depends(admin_session), db: Session = Depends(get_db)):
             "public": _count(db, User, User.account_private.is_(False), User.list_public.is_(True)),
             "registered": _count(db, User, User.account_private.is_(False), User.list_public.is_(False)),
             "private": _count(db, User, User.account_private.is_(True)),
+            "managed_lists": _count(db, User, User.is_managed.is_(True)),
         },
         "signups_by_day": [{"day": str(d), "count": n} for d, n in days],
         "wishes": {
@@ -227,6 +228,7 @@ def _user_row(db: Session, u: User) -> dict:
         "is_admin": u.is_admin, "suspended": u.suspended_at is not None,
         "suspended_at": u.suspended_at, "suspended_reason": u.suspended_reason,
         "wishes": _count(db, Wish, Wish.owner_id == u.id, Wish.status == "active"),
+        "is_managed": u.is_managed,
     }
 
 
@@ -247,6 +249,8 @@ def list_users(
         stmt = stmt.where(User.email_verified_at.is_(None))
     elif filter == "admins":
         stmt = stmt.where(User.is_admin.is_(True))
+    elif filter == "managed":
+        stmt = stmt.where(User.is_managed.is_(True))
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     page = max(1, page)
     rows = db.scalars(stmt.order_by(User.created_at.desc(), User.id.desc())
@@ -315,6 +319,8 @@ def reactivate(user_id: int, request: Request, admin: User = Depends(admin_sessi
 def send_password_reset(user_id: int, request: Request,
                         admin: User = Depends(admin_session), db: Session = Depends(get_db)):
     u = _target(db, user_id, admin, allow_admins=True)
+    if u.is_managed:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Es una lista administrada: no tiene mail ni contrase\u00f1a")
     token = notifications.create_reset_token(db, u)
     notifications.send_reset_email(u, token, base=None if notifications.PUBLIC_BASE_URL else str(request.base_url).rstrip("/"))
     log(db, request, admin, "password_reset_sent", u)
@@ -344,6 +350,14 @@ def delete_user(user_id: int, data: DeleteIn, request: Request,
     u = _target(db, user_id, admin)
     if data.confirm_username.strip().lstrip("@").lower() != u.username:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "El usuario escrito no coincide")
+    # listas administradas que quedarian sin nadie: se borran tambien
+    orphans = []
+    for lst in db.scalars(select(User).join(ListManager, ListManager.list_user_id == User.id)
+                          .where(ListManager.manager_id == u.id, ListManager.status == "accepted")).all():
+        others = db.scalar(select(func.count()).select_from(ListManager).where(
+            ListManager.list_user_id == lst.id, ListManager.manager_id != u.id, ListManager.status == "accepted"))
+        if not others:
+            orphans.append(lst)
     files = [f for (f,) in db.execute(
         select(WishImage.filename).join(Wish, Wish.id == WishImage.wish_id).where(Wish.owner_id == u.id)
     ).all()]
@@ -352,6 +366,11 @@ def delete_user(user_id: int, data: DeleteIn, request: Request,
     ).all() if f not in files]
     if u.avatar_filename:
         files.append(u.avatar_filename)
+    for lst in orphans:
+        files += [f for (f,) in db.execute(select(WishImage.filename).join(Wish, Wish.id == WishImage.wish_id)
+                                          .where(Wish.owner_id == lst.id)).all()]
+        if lst.avatar_filename:
+            files.append(lst.avatar_filename)
     moved = 0
     for g in db.scalars(select(Group).where(Group.owner_id == u.id)).all():
         heir = db.scalar(select(GroupMember.user_id).where(GroupMember.group_id == g.id, GroupMember.user_id != u.id)
@@ -364,6 +383,8 @@ def delete_user(user_id: int, data: DeleteIn, request: Request,
     log(db, request, admin, "delete_user", u,
         f"{u.email}" + (f"; {moved} grupo(s) pasaron a otro miembro" if moved else ""))
     db.flush()
+    for lst in orphans:
+        db.delete(lst)
     db.delete(u)
     db.commit()
     for f in files:

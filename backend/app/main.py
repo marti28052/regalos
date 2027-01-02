@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from . import usernames, images, linkpreview, notifications, ogcard, ratelimit, schemas
 from .auth import create_token, current_user, hash_password, verify_password
 from .db import Base, engine, get_db
+from .managed import acting_user, is_manager, managed_by, managed_lists_of, sizes_for_viewer
 from .models import WishImage, Follow, Reservation, User, Wish
 
 RESERVATION_DAYS = int(os.getenv("RESERVATION_DAYS", "7"))
@@ -43,6 +44,9 @@ NEW_COLUMNS = [
     ("users", "totp_secret", "VARCHAR(64)"),
     ("users", "totp_enabled", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("users", "totp_last_step", "INTEGER"),
+    ("users", "is_managed", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("users", "birthday", "DATE"),
+    ("users", "sizes_visibility", "VARCHAR(10) NOT NULL DEFAULT 'members'"),
 ]
 
 # Al agregar estas columnas a una base existente, se completan los datos viejos.
@@ -109,9 +113,11 @@ app = FastAPI(title="Concedido API", lifespan=lifespan)
 
 from .groups import router as groups_router  # noqa: E402
 from .admin import router as admin_router  # noqa: E402
+from .managed import router as managed_router  # noqa: E402
 
 app.include_router(groups_router)
 app.include_router(admin_router)
+app.include_router(managed_router)
 
 
 # ---------- helpers ----------
@@ -173,6 +179,8 @@ def can_view(db: Session, viewer: User | None, owner: User, k: str | None = None
         return True
     if owner.suspended_at is not None:
         return False
+    if is_manager(db, viewer, owner):
+        return True
     if owner.account_private:
         if valid_share_key(owner, k):
             return True
@@ -320,7 +328,8 @@ def login(data: schemas.LoginIn, request: Request, db: Session = Depends(get_db)
     username = data.username.strip().lower()[:64]
     ratelimit.check_login_allowed(ip, username)
     user = db.scalar(select(User).where(User.username == username))
-    ok = verify_password(data.password, user.password_hash if user else _DUMMY_HASH) and user is not None
+    ok = verify_password(data.password, user.password_hash if user else _DUMMY_HASH) and user is not None \
+        and not user.is_managed
     if not ok:
         ratelimit.record_login_failure(ip, username)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario o clave incorrectos")
@@ -345,7 +354,7 @@ def forgot_password(data: schemas.ForgotIn, request: Request, db: Session = Depe
     if not ratelimit.check_forgot(ratelimit.client_ip(request), email):
         return {"detail": FORGOT_MESSAGE}
     user = db.scalar(select(User).where(User.email == email))
-    if user is not None:
+    if user is not None and not user.is_managed:
         token = notifications.create_reset_token(db, user)
         notifications.send_reset_email(user, token, base=None if notifications.PUBLIC_BASE_URL else base_url(request))
     return {"detail": FORGOT_MESSAGE}
@@ -379,6 +388,8 @@ def with_counts(db: Session, user: User) -> User:
 def update_me(data: schemas.MeUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)):
     changes = data.model_dump(exclude_unset=True, exclude_none=True)
     privacy = changes.pop("privacy", None)
+    if changes.pop("clear_birthday", False):
+        user.birthday = None
     if "display_name" in changes:
         changes["display_name"] = changes["display_name"].strip()
     for key, value in changes.items():
@@ -399,7 +410,7 @@ def update_me(data: schemas.MeUpdate, user: User = Depends(current_user), db: Se
 
 
 @app.get("/me/share-link", response_model=schemas.ShareLinkOut)
-def my_share_link(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def my_share_link(request: Request, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     url = f"{base_url(request)}/l/{user.username}"
     if user.account_private:
         return {"url": f"{base_url(request)}/s/{ensure_share_token(db, user)}", "secret": True}
@@ -407,7 +418,7 @@ def my_share_link(request: Request, user: User = Depends(current_user), db: Sess
 
 
 @app.post("/me/share-link/rotate", response_model=schemas.ShareLinkOut)
-def rotate_share_link(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def rotate_share_link(request: Request, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     """Link secreto nuevo: el anterior deja de funcionar (los seguidores siguen viendo)."""
     user.share_token = secrets.token_urlsafe(16)
     db.commit()
@@ -415,7 +426,7 @@ def rotate_share_link(request: Request, user: User = Depends(current_user), db: 
 
 
 @app.get("/me/follow-requests", response_model=list[schemas.UserOut])
-def follow_requests(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def follow_requests(user: User = Depends(acting_user), db: Session = Depends(get_db)):
     return db.scalars(
         select(User).join(Follow, Follow.follower_id == User.id)
         .where(Follow.followed_id == user.id, Follow.status == "pending")
@@ -424,7 +435,7 @@ def follow_requests(user: User = Depends(current_user), db: Session = Depends(ge
 
 
 @app.post("/me/follow-requests/{username}/accept", status_code=204)
-def accept_request(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def accept_request(username: str, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     other = get_user_by_username(db, username)
     f = follow_row(db, other.id, user.id)
     if f is None or f.status != "pending":
@@ -435,7 +446,7 @@ def accept_request(username: str, user: User = Depends(current_user), db: Sessio
 
 
 @app.delete("/me/follow-requests/{username}", status_code=204)
-def reject_request(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def reject_request(username: str, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     other = get_user_by_username(db, username)
     f = follow_row(db, other.id, user.id)
     if f is not None and f.status == "pending":
@@ -445,7 +456,7 @@ def reject_request(username: str, user: User = Depends(current_user), db: Sessio
 
 
 @app.get("/me/followers", response_model=list[schemas.UserOut])
-def my_followers(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def my_followers(user: User = Depends(acting_user), db: Session = Depends(get_db)):
     return db.scalars(
         select(User).join(Follow, Follow.follower_id == User.id)
         .where(Follow.followed_id == user.id, Follow.status == "accepted")
@@ -454,7 +465,7 @@ def my_followers(user: User = Depends(current_user), db: Session = Depends(get_d
 
 
 @app.delete("/me/followers/{username}", status_code=204)
-def remove_follower(username: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def remove_follower(username: str, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     """Sacar a alguien de mis seguidores (en una cuenta privada deja de ver la lista)."""
     other = get_user_by_username(db, username)
     f = follow_row(db, other.id, user.id)
@@ -467,7 +478,7 @@ def remove_follower(username: str, user: User = Depends(current_user), db: Sessi
 @app.post("/me/avatar", response_model=schemas.UserOut)
 async def upload_avatar(
     file: UploadFile = File(...),
-    user: User = Depends(current_user),
+    user: User = Depends(acting_user),
     db: Session = Depends(get_db),
 ):
     data = await images.read_limited(file)
@@ -482,7 +493,7 @@ async def upload_avatar(
 
 
 @app.delete("/me/avatar", status_code=204)
-def delete_avatar(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_avatar(user: User = Depends(acting_user), db: Session = Depends(get_db)):
     old_name = user.avatar_filename
     user.avatar_filename = None
     db.commit()
@@ -535,14 +546,14 @@ def drop_reservations(db: Session, wish: Wish, request: Request) -> None:
 
 
 @app.get("/wishes/mine", response_model=list[schemas.WishOwnOut])
-def my_wishes(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def my_wishes(user: User = Depends(acting_user), db: Session = Depends(get_db)):
     return db.scalars(
         select(Wish).where(Wish.owner_id == user.id, Wish.status == "active").order_by(*WISH_ORDER)
     ).all()
 
 
 @app.get("/wishes/archived", response_model=list[schemas.WishOwnOut])
-def my_archived(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def my_archived(user: User = Depends(acting_user), db: Session = Depends(get_db)):
     return db.scalars(
         select(Wish).where(Wish.owner_id == user.id, Wish.status == "archived")
         .order_by(Wish.archived_at.desc())
@@ -550,7 +561,7 @@ def my_archived(user: User = Depends(current_user), db: Session = Depends(get_db
 
 
 @app.post("/wishes", response_model=schemas.WishOwnOut, status_code=201)
-def create_wish(data: schemas.WishIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def create_wish(data: schemas.WishIn, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     top = db.scalar(select(func.min(Wish.position)).where(Wish.owner_id == user.id, Wish.status == "active"))
     wish = Wish(owner_id=user.id, position=(top - 1) if top is not None else 0, **data.model_dump())
     db.add(wish)
@@ -560,7 +571,7 @@ def create_wish(data: schemas.WishIn, user: User = Depends(current_user), db: Se
 
 
 @app.put("/wishes/order", status_code=204)
-def reorder_wishes(data: schemas.WishOrderIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def reorder_wishes(data: schemas.WishOrderIn, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     """Recibe los ids de mi lista en el orden nuevo."""
     mine = {w.id: w for w in db.scalars(
         select(Wish).where(Wish.owner_id == user.id, Wish.status == "active")
@@ -577,7 +588,7 @@ def reorder_wishes(data: schemas.WishOrderIn, user: User = Depends(current_user)
 
 @app.patch("/wishes/{wish_id}", response_model=schemas.WishOwnOut)
 def update_wish(
-    wish_id: int, data: schemas.WishUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)
+    wish_id: int, data: schemas.WishUpdate, user: User = Depends(acting_user), db: Session = Depends(get_db)
 ):
     wish = get_own_wish(db, wish_id, user)
     for key, value in data.model_dump(exclude_unset=True).items():
@@ -588,7 +599,7 @@ def update_wish(
 
 
 @app.post("/wishes/{wish_id}/archive", status_code=204)
-def archive_wish(wish_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def archive_wish(wish_id: int, request: Request, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     """Ya no lo quiero: sale de la lista (se puede devolver) y se libera la reserva."""
     wish = get_own_wish(db, wish_id, user)
     if wish.status != "active":
@@ -601,7 +612,7 @@ def archive_wish(wish_id: int, request: Request, user: User = Depends(current_us
 
 
 @app.post("/wishes/{wish_id}/restore", response_model=schemas.WishOwnOut)
-def restore_wish(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def restore_wish(wish_id: int, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     wish = get_own_wish(db, wish_id, user, ("archived",))
     if wish.status != "archived":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Ese deseo no est\u00e1 archivado")
@@ -615,7 +626,7 @@ def restore_wish(wish_id: int, user: User = Depends(current_user), db: Session =
 
 
 @app.delete("/wishes/{wish_id}", status_code=204)
-def delete_wish(wish_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_wish(wish_id: int, request: Request, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     wish = get_own_wish(db, wish_id, user, ("active", "archived"))
     if wish.status == "active":
         drop_reservations(db, wish, request)
@@ -633,7 +644,7 @@ def delete_wish(wish_id: int, request: Request, user: User = Depends(current_use
 async def add_image(
     wish_id: int,
     file: UploadFile = File(...),
-    user: User = Depends(current_user),
+    user: User = Depends(acting_user),
     db: Session = Depends(get_db),
 ):
     """Suma una foto al final (la primera de un deseo queda de portada)."""
@@ -646,7 +657,7 @@ async def add_image(
 
 
 @app.delete("/wishes/{wish_id}/images/{image_id}", response_model=schemas.WishOwnOut)
-def remove_image(wish_id: int, image_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def remove_image(wish_id: int, image_id: int, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     wish = get_own_wish(db, wish_id, user)
     img = next((i for i in wish.images if i.id == image_id), None)
     if img is None:
@@ -660,7 +671,7 @@ def remove_image(wish_id: int, image_id: int, user: User = Depends(current_user)
 
 
 @app.post("/wishes/{wish_id}/images/{image_id}/cover", response_model=schemas.WishOwnOut)
-def set_cover(wish_id: int, image_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def set_cover(wish_id: int, image_id: int, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     wish = get_own_wish(db, wish_id, user)
     img = next((i for i in wish.images if i.id == image_id), None)
     if img is None:
@@ -678,7 +689,7 @@ def set_cover(wish_id: int, image_id: int, user: User = Depends(current_user), d
 async def upload_wish_image(
     wish_id: int,
     file: UploadFile = File(...),
-    user: User = Depends(current_user),
+    user: User = Depends(acting_user),
     db: Session = Depends(get_db),
 ):
     wish = get_own_wish(db, wish_id, user)
@@ -693,7 +704,7 @@ async def upload_wish_image(
 
 
 @app.delete("/wishes/{wish_id}/image", status_code=204)
-def delete_wish_image(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_wish_image(wish_id: int, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     """Compatibilidad: borra la portada (la siguiente foto pasa a serlo)."""
     wish = get_own_wish(db, wish_id, user)
     if wish.images:
@@ -719,7 +730,7 @@ def get_upload(filename: str):
 
 
 @app.post("/wishes/{wish_id}/received", status_code=204)
-def mark_received(wish_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def mark_received(wish_id: int, user: User = Depends(acting_user), db: Session = Depends(get_db)):
     """El que recibe lo saca de su lista (queda en historial)."""
     wish = get_own_wish(db, wish_id, user)
     wish.status = "received"
@@ -739,6 +750,7 @@ def search_users(q: str, user: User = Depends(current_user), db: Session = Depen
     users = db.scalars(
         select(User)
         .where(User.id != user.id, User.account_private.is_(False), User.suspended_at.is_(None),
+               User.is_managed.is_(False),
                or_(User.username.ilike(like), User.display_name.ilike(like)))
         .order_by(User.username)
         .limit(50)
@@ -821,13 +833,20 @@ def get_user(username: str, user: User = Depends(current_user), db: Session = De
     target = get_user_by_username(db, username)
     mine = follow_row(db, user.id, target.id)
     theirs = follow_row(db, target.id, user.id)
+    visible = can_view(db, user, target)
     return schemas.ProfileOut(
         id=target.id, username=target.username, display_name=target.display_name,
         avatar_filename=target.avatar_filename,
         private=target.account_private,
-        can_view=can_view(db, user, target),
+        can_view=visible,
         follow_status=mine.status if mine else None,
         follows_me=theirs is not None and theirs.status == "accepted",
+        is_managed=target.is_managed,
+        managed_by=managed_by(db, target),
+        i_manage=is_manager(db, user, target),
+        managed_lists=[m for m in managed_lists_of(db, target) if can_view(db, user, m)],
+        birthday=target.birthday if visible else None,
+        sizes=sizes_for_viewer(db, user, target) if visible else None,
     )
 
 
@@ -951,7 +970,7 @@ async def link_preview(data: schemas.LinkIn, user: User = Depends(current_user))
 
 @app.post("/wishes/{wish_id}/image-from-url", response_model=schemas.WishOwnOut)
 async def wish_image_from_url(
-    wish_id: int, data: schemas.LinkIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+    wish_id: int, data: schemas.LinkIn, user: User = Depends(acting_user), db: Session = Depends(get_db)
 ):
     wish = get_own_wish(db, wish_id, user)
     rate_limit(user.id)
@@ -1001,6 +1020,9 @@ def public_list(username: str, k: str | None = None, db: Session = Depends(get_d
     reserved = holding_reservations(db, [w.id for w in wishes])
     return schemas.PublicListOut(
         user=user,
+        managed_by=managed_by(db, user),
+        birthday=user.birthday,
+        sizes=sizes_for_viewer(db, None, user),
         wishes=[
             schemas.PublicWishOut(
                 id=w.id, title=w.title, description=w.description, url=w.url,

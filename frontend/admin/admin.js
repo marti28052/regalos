@@ -207,6 +207,7 @@ async function renderStats() {
       ${stat(pct + "%", "mail confirmado", `${u.verified} de ${u.total}`)}
       ${stat(u.suspended, "suspendidos")}
       ${stat(`${u.public} / ${u.registered} / ${u.private}`, "p\u00fablica / registrados / privada")}
+      ${stat(u.managed_lists, "listas para otra persona", "incluidas en usuarios")}
     </div>
     <div class="stats">
       ${stat(s.wishes.active, "deseos en listas", `${s.wishes.archived} archivados \u00b7 ${s.wishes.received} recibidos`)}
@@ -224,6 +225,7 @@ async function renderStats() {
 function userTags(u) {
   const t = [];
   if (u.is_admin) t.push(`<span class="tag dark">admin</span>`);
+  if (u.is_managed) t.push(`<span class="tag">lista administrada</span>`);
   if (u.suspended) t.push(`<span class="tag red">suspendido</span>`);
   if (!u.email_verified) t.push(`<span class="tag amber">mail sin confirmar</span>`);
   t.push(`<span class="tag">${{ public: "p\u00fablica", registered: "registrados", private: "privada" }[u.privacy] || u.privacy}</span>`);
@@ -239,7 +241,7 @@ async function renderUsers() {
     <form class="toolbar" id="search">
       <input name="q" value="${esc(state.q)}" placeholder="Usuario, nombre o mail" autocapitalize="none">
       <select name="filter">
-        ${[["all", "Todos"], ["unverified", "Mail sin confirmar"], ["suspended", "Suspendidos"], ["admins", "Admins"]]
+        ${[["all", "Todos"], ["unverified", "Mail sin confirmar"], ["suspended", "Suspendidos"], ["admins", "Admins"], ["managed", "Listas administradas"]]
           .map(([v, l]) => `<option value="${v}" ${state.filter === v ? "selected" : ""}>${l}</option>`).join("")}
       </select>
       <button type="submit">Buscar</button>
@@ -300,8 +302,9 @@ async function renderDetail() {
         ${u.suspended ? `<dt>Suspendido</dt><dd>${fdate(u.suspended_at)}${u.suspended_reason ? " \u00b7 " + esc(u.suspended_reason) : ""}</dd>` : ""}
       </dl>
       <div class="actions">
+        ${u.is_managed ? `<span class="meta">Lista administrada: no tiene mail ni contrase\u00f1a.</span>` : `
         <button class="secondary" id="aReset">Mandar mail para nueva contrase\u00f1a</button>
-        ${u.email_verified ? "" : `<button class="secondary" id="aVerify">Marcar mail como confirmado</button>`}
+        ${u.email_verified ? "" : `<button class="secondary" id="aVerify">Marcar mail como confirmado</button>`}`}
       </div>
       ${u.is_admin ? `<p class="meta" style="margin-top:12px">Es admin: suspender o eliminar se hace con el comando en el servidor.</p>` : `
       <div class="danger">

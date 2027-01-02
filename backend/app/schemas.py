@@ -52,6 +52,7 @@ class UserOut(BaseModel):
 
 class MeOut(UserOut):
     email: str
+    birthday: Optional[date] = None
     list_public: bool
     privacy: str
     notify_email: bool
@@ -70,6 +71,8 @@ class VerifyIn(BaseModel):
 
 class MeUpdate(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    birthday: Optional[date] = None
+    clear_birthday: bool = False
     list_public: Optional[bool] = None
     privacy: Optional[Literal["public", "registered", "private"]] = None
     notify_email: Optional[bool] = None
@@ -91,12 +94,26 @@ class UserSearchOut(UserOut):
     mutual: int = 0
 
 
+class SizeOut(BaseModel):
+    key: str
+    value: str
+    updated_at: datetime
+
+
 class ProfileOut(UserOut):
     """Perfil de otro usuario. Si can_view es False no se muestran sus deseos."""
     private: bool
     can_view: bool
     follow_status: Optional[Literal["accepted", "pending"]] = None
     follows_me: bool = False
+    # lista administrada para otra persona
+    is_managed: bool = False
+    managed_by: list[UserOut] = []
+    i_manage: bool = False
+    # listas que administra este usuario (las que quien mira puede ver)
+    managed_lists: list[UserOut] = []
+    birthday: Optional[date] = None
+    sizes: Optional[list[SizeOut]] = None
 
 
 class FollowIn(BaseModel):
@@ -200,6 +217,9 @@ class PublicWishOut(WishOwnOut):
 class PublicListOut(BaseModel):
     user: UserOut
     wishes: list[PublicWishOut]
+    managed_by: list[UserOut] = []
+    birthday: Optional[date] = None
+    sizes: Optional[list[SizeOut]] = None
 
 
 class LinkIn(BaseModel):

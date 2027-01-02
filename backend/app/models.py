@@ -42,6 +42,37 @@ class User(Base):
     totp_secret: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     totp_last_step: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Lista administrada para otra persona (chico, abuela, mascota): sin mail ni clave,
+    # nadie entra como ella; la manejan sus administradores (ListManager).
+    is_managed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    birthday: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # talles: "list" = los ve quien ve la lista; "members" = solo usuarios con cuenta que la ven
+    sizes_visibility: Mapped[str] = mapped_column(String(10), default="members", server_default="members")
+
+
+class ListManager(Base):
+    """Quien administra una lista administrada. status: accepted | pending (invitacion)."""
+
+    __tablename__ = "list_managers"
+
+    list_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    manager_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    status: Mapped[str] = mapped_column(String(10), default="accepted")
+    invited_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class UserSize(Base):
+    """Un talle o medida (remera, calzado...) de un usuario o lista administrada."""
+
+    __tablename__ = "user_sizes"
+    __table_args__ = (UniqueConstraint("user_id", "key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String(20))
+    value: Mapped[str] = mapped_column(String(300))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AdminAction(Base):

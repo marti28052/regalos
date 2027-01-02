@@ -44,9 +44,15 @@ function errMsg(data) {
   return "Error inesperado";
 }
 
+// Lista administrada que se esta editando (#/lista/<usuario>); null = la mia
+let actingAs = null;
+let actingList = null;
+let showSettings = false;
+
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json" };
   if (token) headers["Authorization"] = "Bearer " + token;
+  if (actingAs) headers["X-Act-As"] = actingAs;
   const res = await fetch(API + path, {
     method: opts.method || "GET",
     headers,
@@ -69,11 +75,9 @@ async function apiUpload(path, file) {
   if (file.size > MAX_UPLOAD_MB * 1024 * 1024) throw new Error(`La imagen supera ${MAX_UPLOAD_MB} MB`);
   const fd = new FormData();
   fd.append("file", file);
-  const res = await fetch(API + path, {
-    method: "POST",
-    headers: token ? { "Authorization": "Bearer " + token } : {},
-    body: fd,
-  });
+  const uh = token ? { "Authorization": "Bearer " + token } : {};
+  if (actingAs) uh["X-Act-As"] = actingAs;
+  const res = await fetch(API + path, { method: "POST", headers: uh, body: fd });
   if (res.status === 401 && token) {
     logout();
     throw new Error("Tu sesi\u00f3n venci\u00f3, volv\u00e9 a entrar");
@@ -291,16 +295,36 @@ function personSignals(u) {
 }
 
 async function renderMine() {
-  const [wishes, share, archived] = await Promise.all([
+  const managed = await api("/managed");
+  if (actingAs) {
+    actingList = managed.lists.find(l => l.username === actingAs) || null;
+    if (!actingList) throw new Error("No administr\u00e1s esa lista");
+  }
+  const [wishes, share, archived, resv, sizes, requests] = await Promise.all([
     api("/wishes/mine"), api("/me/share-link"), api("/wishes/archived"),
+    actingList ? api(`/managed/${encodeURIComponent(actingAs)}/reservations`) : Promise.resolve([]),
+    actingList ? api("/me/sizes") : Promise.resolve(null),
+    actingList && actingList.privacy === "private" ? api("/me/follow-requests") : Promise.resolve([]),
   ]);
   myShare = share;
+  const resMap = Object.fromEntries(resv.map(x => [x.wish_id, x]));
   const editing = wishes.find(w => w.id === editingId) || null;
   if (!editing) editingId = null;
+  const L = actingList;
 
   view.innerHTML = `
+    ${listSwitcher(managed)}
+    ${L ? `
+    <div class="user-head">
+      ${avatarHtml(L, 56)}
+      <div>
+        <h1>Lista de ${esc(L.display_name)}</h1>
+        <p class="sub">La administr\u00e1s ${L.managers.length > 1 ? "con " + L.managers.filter(m => m.username !== me.username).map(m => "@" + esc(m.username)).join(", ") : "vos"}${L.birthday ? " \u00b7 cumple el " + fBirthday(L.birthday) : ""}.
+          Ac\u00e1 s\u00ed ves qu\u00e9 reservaron y qui\u00e9n; ${esc(L.display_name)} no lo ve.</p>
+      </div>
+    </div>` : `
     <h1>Mi lista de deseos</h1>
-    <p class="sub">No vas a ver qui\u00e9n reserv\u00f3 qu\u00e9: es sorpresa.</p>
+    <p class="sub">No vas a ver qui\u00e9n reserv\u00f3 qu\u00e9: es sorpresa.</p>`}
     ${shareBox()}
 
     <div class="card">
@@ -343,14 +367,14 @@ async function renderMine() {
           <textarea name="description" maxlength="2000">${esc(editing ? editing.description : "")}</textarea>
         </label>
         <div class="full actions">
-          <button type="submit">${editing ? "Guardar cambios" : "Agregar a mi lista"}</button>
+          <button type="submit">${editing ? "Guardar cambios" : (L ? "Agregar a la lista de " + esc(L.display_name) : "Agregar a mi lista")}</button>
           ${editing ? `<button type="button" class="secondary" id="cancelEdit">Cancelar</button>` : ""}
         </div>
       </form>
     </div>
 
     <h2>${wishes.length} deseo${wishes.length === 1 ? "" : "s"}</h2>
-    ${wishes.length > 1 ? `<p class="meta drag-tip">Arrastr\u00e1 desde <span class="drag-handle-icon">\u2630</span> para ordenarlos: los dem\u00e1s ven tu lista en este orden.</p>` : ""}
+    ${wishes.length > 1 ? `<p class="meta drag-tip">Arrastr\u00e1 desde <span class="drag-handle-icon">\u2630</span> para ordenarlos: los dem\u00e1s ven ${L ? "la lista" : "tu lista"} en este orden.</p>` : ""}
     <div class="list" id="myWishes">
       ${wishes.length === 0 ? `<div class="empty">Todav\u00eda no cargaste nada.</div>` : wishes.map(w => `
         <div class="item sortable" data-id="${w.id}">
@@ -360,6 +384,9 @@ async function renderMine() {
             ${wishTitle(w)}
             ${wishMeta(w)}
             ${w.description ? `<div class="desc">${linkify(w.description)}</div>` : ""}
+            ${L && resMap[w.id] ? `<div class="resv-info">${resMap[w.id].status === "gifted"
+              ? `Comprado por ${avatarHtml(resMap[w.id].reserver, 18)} <b>${esc(resMap[w.id].reserver.display_name)}</b>`
+              : `Reservado por ${avatarHtml(resMap[w.id].reserver, 18)} <b>${esc(resMap[w.id].reserver.display_name)}</b> hasta el ${fdate(resMap[w.id].expires_at)}`}</div>` : ""}
           </div>
           <div class="actions">
             <button class="secondary" data-act="edit" data-id="${w.id}">Editar</button>
@@ -388,12 +415,15 @@ async function renderMine() {
           </div>
         </div>`).join("")}
       </div>
-    </details>` : ""}`;
+    </details>` : ""}
+    ${L ? managedSettingsHtml(L, sizes, requests) : ""}`;
 
   preview = null;
   bindShareBox();
   bindLinkPreview(document.getElementById("wishForm"));
   bindMineExtras();
+  bindListSwitcher();
+  if (L) bindManagedSettings(L);
 
   document.getElementById("wishForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -726,13 +756,16 @@ async function renderUser(username, params) {
       ${avatarHtml(user, 64)}
       <div>
         <h1>${esc(user.display_name)}</h1>
-        <p class="sub">@${esc(user.username)} \u00b7
+        <p class="sub">${user.is_managed ? "" : "@" + esc(user.username) + " \u00b7 "}
           ${isFollowing
             ? `<button class="link" id="toggleFollow">Dejar de seguir</button>`
             : `<button class="link" id="toggleFollow">Seguir</button>`}
+          ${user.birthday ? ` \u00b7 cumple el ${fBirthday(user.birthday)}` : ""}
         </p>
+        ${profileExtras(user)}
       </div>
     </div>
+    ${sizesCard(user.sizes, user.display_name)}
     ${wishes.length ? `
     <form class="budget-filter" id="budgetForm">
       <label>Mostrar hasta $
@@ -775,6 +808,21 @@ async function renderUser(username, params) {
   bindReservationButtons();
 }
 
+function profileExtras(user) {
+  const parts = [];
+  if (user.is_managed && user.managed_by.length) {
+    parts.push(`<div class="meta">Lista administrada por ${user.managed_by.map(m =>
+      `<a href="#/u/${encodeURIComponent(m.username)}">${esc(m.display_name)}</a>`).join(", ")}
+      ${user.i_manage ? "" : " \u00b7 si reserv\u00e1s algo, quien la administra lo va a ver"}</div>`);
+  }
+  if (user.i_manage) parts.push(`<div style="margin-top:6px"><a class="button secondary" href="#/lista/${encodeURIComponent(user.username)}">Editar esta lista</a></div>`);
+  if (user.managed_lists && user.managed_lists.length) {
+    parts.push(`<div class="meta managed-links">Tambi\u00e9n administra: ${user.managed_lists.map(m =>
+      `<a href="#/u/${encodeURIComponent(m.username)}">${avatarHtml(m, 18)} ${esc(m.display_name)}</a>`).join(" ")}</div>`);
+  }
+  return parts.join("");
+}
+
 function renderLockedUser(user) {
   const pending = user.follow_status === "pending";
   view.innerHTML = `
@@ -782,7 +830,8 @@ function renderLockedUser(user) {
       ${avatarHtml(user, 64)}
       <div>
         <h1>${esc(user.display_name)}</h1>
-        <p class="sub">@${esc(user.username)}${user.follows_me ? ` \u00b7 <span class="badge">Te sigue</span>` : ""}</p>
+        <p class="sub">${user.is_managed ? "" : "@" + esc(user.username)}${user.follows_me ? ` \u00b7 <span class="badge">Te sigue</span>` : ""}</p>
+        ${profileExtras(user)}
       </div>
     </div>
     <div class="card locked">
@@ -847,7 +896,8 @@ function bindReservationButtons() {
 }
 
 async function renderProfile() {
-  me = await api("/me");
+  const [meNow, mySizes] = await Promise.all([api("/me"), api("/me/sizes")]);
+  me = meNow;
   view.innerHTML = `
     <h1>Mi perfil</h1>
     <p class="sub">Tu foto se ve en tu lista y cuando otros te buscan.</p>
@@ -870,8 +920,11 @@ async function renderProfile() {
     <h2>Datos y privacidad</h2>
     <div class="card">
       <form id="profileForm" class="grid">
-        <label class="full">Nombre para mostrar
+        <label>Nombre para mostrar
           <input name="display_name" required maxlength="100" value="${esc(me.display_name)}">
+        </label>
+        <label>Cumplea\u00f1os (opcional)
+          <input name="birthday" type="date" value="${esc(me.birthday || "")}">
         </label>
         <label class="full check">
           <input type="checkbox" name="notify_email" ${me.notify_email ? "checked" : ""}>
@@ -890,7 +943,12 @@ async function renderProfile() {
         </fieldset>
         <div class="full actions"><button type="submit">Guardar</button></div>
       </form>
-    </div>`;
+    </div>
+
+    <h2>Talles y medidas</h2>
+    <p class="sub">As\u00ed quien te regala ropa o calzado no tiene que preguntar.</p>
+    <div class="card">${sizesEditorHtml(mySizes, "tus talles")}</div>`;
+  bindSizesForm();
 
   document.getElementById("profileForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -900,6 +958,7 @@ async function renderProfile() {
       privacy: f.querySelector('input[name="privacy"]:checked').value,
       notify_email: f.notify_email.checked,
     };
+    if (f.birthday.value) body.birthday = f.birthday.value; else body.clear_birthday = true;
     run(async () => { me = await api("/me", { method: "PATCH", body }); }, "Guardado");
   });
 
@@ -944,24 +1003,303 @@ async function renderReservations() {
   bindReservationButtons();
 }
 
+
+// ---------- listas administradas ----------
+
+const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+
+function fBirthday(d) {
+  const [, m, day] = String(d).split("-").map(Number);
+  return `${day} de ${MONTHS[m - 1]}`;
+}
+
+function ago(v) {
+  const days = Math.floor((Date.now() - new Date(v).getTime()) / 86400000);
+  if (days < 1) return "hoy";
+  if (days < 30) return days === 1 ? "hace 1 d\u00eda" : `hace ${days} d\u00edas`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return months === 1 ? "hace 1 mes" : `hace ${months} meses`;
+  const years = Math.floor(months / 12);
+  return years === 1 ? "hace 1 a\u00f1o" : `hace ${years} a\u00f1os`;
+}
+
+function listSwitcher(managed) {
+  const chip = (href, u, label, active) =>
+    `<a href="${href}" class="chip ${active ? "active" : ""}">${avatarHtml(u, 22)} ${esc(label)}</a>`;
+  return `
+    <div class="list-switch">
+      ${chip("#/mine", me, "Mi lista", !actingAs)}
+      ${managed.lists.map(l => chip("#/lista/" + encodeURIComponent(l.username), l, l.display_name, actingAs === l.username)).join("")}
+      <button type="button" class="chip add" id="newListBtn">+ Lista para otra persona</button>
+    </div>
+    ${managed.invites.map(i => `
+    <div class="card invite">
+      <div>${i.invited_by ? `<b>${esc(i.invited_by.display_name)}</b> te invit\u00f3` : "Te invitaron"} a administrar la lista de <b>${esc(i.list.display_name)}</b>.</div>
+      <div class="actions">
+        <button data-accept-inv="${esc(i.list.username)}">Aceptar</button>
+        <button class="link" data-reject-inv="${esc(i.list.username)}">Rechazar</button>
+      </div>
+    </div>`).join("")}
+    <div id="newListBox"></div>`;
+}
+
+function bindListSwitcher() {
+  view.querySelectorAll("button[data-accept-inv]").forEach(b => b.addEventListener("click", () => {
+    const u = b.dataset.acceptInv;
+    run(async () => {
+      await api(`/managed-invites/${encodeURIComponent(u)}/accept`, { method: "POST" });
+      location.hash = "#/lista/" + encodeURIComponent(u);
+    }, "Listo, ya la administr\u00e1s");
+  }));
+  view.querySelectorAll("button[data-reject-inv]").forEach(b => b.addEventListener("click", () =>
+    run(() => api(`/managed-invites/${encodeURIComponent(b.dataset.rejectInv)}`, { method: "DELETE" }), "Invitaci\u00f3n rechazada")));
+  const btn = document.getElementById("newListBtn");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const box = document.getElementById("newListBox");
+    if (box.innerHTML) { box.innerHTML = ""; return; }
+    box.innerHTML = `
+      <div class="card">
+        <div class="title">Lista para otra persona</div>
+        <p class="meta">Para alguien que no usa Concedido: un hijo, la abuela, una mascota. La administr\u00e1s vos
+          (y quien invites), y ac\u00e1 s\u00ed vas a ver qui\u00e9n reserv\u00f3 cada cosa.</p>
+        <form id="newListForm" class="grid">
+          <label>Nombre <input name="display_name" required maxlength="100" placeholder="ej: Tomi"></label>
+          <label>Cumplea\u00f1os (opcional) <input name="birthday" type="date"></label>
+          <fieldset class="full privacy-choice">
+            <legend>\u00bfQui\u00e9n puede verla?</legend>
+            <label class="check"><input type="radio" name="privacy" value="private" checked>
+              <span><b>Privada.</b> Quien tenga su link secreto y quienes aprueben. Recomendado para chicos.</span></label>
+            <label class="check"><input type="radio" name="privacy" value="registered">
+              <span><b>Solo usuarios registrados</b> que la vean en tu perfil o tengan el link.</span></label>
+            <label class="check"><input type="radio" name="privacy" value="public">
+              <span><b>P\u00fablica.</b> Cualquiera con el link, sin cuenta.</span></label>
+          </fieldset>
+          <div class="full actions"><button type="submit">Crear lista</button></div>
+        </form>
+      </div>`;
+    box.querySelector("input[name=display_name]").focus();
+    document.getElementById("newListForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const f = ev.target;
+      const body = { display_name: f.display_name.value.trim(), privacy: f.querySelector("input[name=privacy]:checked").value };
+      if (f.birthday.value) body.birthday = f.birthday.value;
+      try {
+        const saved = actingAs;
+        actingAs = null;
+        const l = await api("/managed", { method: "POST", body });
+        actingAs = saved;
+        location.hash = "#/lista/" + encodeURIComponent(l.username);
+        toast("Lista creada. Carg\u00e1 sus deseos ac\u00e1.");
+      } catch (e) { toast(e.message, true); }
+    });
+  });
+}
+
+const SIZE_FIELDS = [
+  ["remera", "Remera / camisa", "ej: M"],
+  ["pantalon", "Pantal\u00f3n", "ej: 42 o 32x32"],
+  ["calzado", "Calzado", "ej: 40 (26 cm)"],
+  ["campera", "Campera / buzo", "ej: L"],
+  ["ropa_interior", "Ropa interior", "ej: M"],
+  ["anillo", "Anillo", "ej: 16"],
+];
+
+function sizeLabel(key) {
+  const f = SIZE_FIELDS.find(x => x[0] === key);
+  return f ? f[1] : "Otros";
+}
+
+function sizesEditorHtml(data, whose) {
+  const cur = Object.fromEntries((data.sizes || []).map(s => [s.key, s]));
+  return `
+    <form id="sizesForm" class="grid">
+      ${SIZE_FIELDS.map(([k, label, ph]) => `
+      <label>${label}${cur[k] ? ` <span class="meta">\u00b7 ${ago(cur[k].updated_at)}</span>` : ""}
+        <input name="${k}" maxlength="60" placeholder="${ph}" value="${esc(cur[k] ? cur[k].value : "")}">
+      </label>`).join("")}
+      <label class="full">Otros datos${cur.otros ? ` <span class="meta">\u00b7 ${ago(cur.otros.updated_at)}</span>` : ""}
+        <textarea name="otros" maxlength="300" rows="2" placeholder="Colores que le gustan, marcas, alergias...">${esc(cur.otros ? cur.otros.value : "")}</textarea>
+      </label>
+      <fieldset class="full privacy-choice">
+        <legend>\u00bfQui\u00e9n ve ${whose}?</legend>
+        <label class="check"><input type="radio" name="visibility" value="members" ${data.visibility !== "list" ? "checked" : ""}>
+          <span><b>Solo usuarios con cuenta</b> que pueden ver la lista (no aparecen en el link p\u00fablico sin cuenta).</span></label>
+        <label class="check"><input type="radio" name="visibility" value="list" ${data.visibility === "list" ? "checked" : ""}>
+          <span><b>Igual que la lista</b>: si es p\u00fablica, los ve cualquiera con el link.</span></label>
+      </fieldset>
+      <div class="full actions"><button type="submit">Guardar talles</button></div>
+    </form>`;
+}
+
+function bindSizesForm() {
+  const f = document.getElementById("sizesForm");
+  if (!f) return;
+  f.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const sizes = {};
+    SIZE_FIELDS.forEach(([k]) => { sizes[k] = f[k].value.trim(); });
+    sizes.otros = f.otros.value.trim();
+    const visibility = f.querySelector("input[name=visibility]:checked").value;
+    run(() => api("/me/sizes", { method: "PUT", body: { sizes, visibility } }), "Talles guardados");
+  });
+}
+
+function sizesCard(sizes, name) {
+  if (!sizes || !sizes.length) return "";
+  return `
+    <div class="card sizes-card">
+      <div class="title">Talles y medidas de ${esc(name)}</div>
+      <div class="sizes-grid">
+        ${sizes.map(s => `
+        <div class="size ${s.key === "otros" ? "wide" : ""}">
+          <span class="meta">${sizeLabel(s.key)}</span>
+          <b>${esc(s.value)}</b>
+          <span class="ago">${ago(s.updated_at)}</span>
+        </div>`).join("")}
+      </div>
+    </div>`;
+}
+
+function managedSettingsHtml(L, sizes, requests) {
+  return `
+    <details class="card settings" id="mgSettings" ${showSettings ? "open" : ""}>
+      <summary>Ajustes de la lista de ${esc(L.display_name)}</summary>
+
+      <div class="profile" style="margin:14px 0">
+        ${avatarHtml(L, 72)}
+        <div class="actions">
+          <label class="button secondary">${L.avatar_url ? "Cambiar foto" : "Subir foto"}
+            <input type="file" id="mgAvatar" accept="image/jpeg,image/png,image/webp,image/gif" hidden></label>
+          ${L.avatar_url ? `<button class="link" id="mgRmAvatar">Quitar foto</button>` : ""}
+        </div>
+      </div>
+
+      <form id="mgForm" class="grid">
+        <label>Nombre <input name="display_name" required maxlength="100" value="${esc(L.display_name)}"></label>
+        <label>Cumplea\u00f1os <input name="birthday" type="date" value="${esc(L.birthday || "")}"></label>
+        <fieldset class="full privacy-choice">
+          <legend>\u00bfQui\u00e9n puede verla?</legend>
+          ${[["private", "Privada.", "Quien tenga su link secreto y quienes aprueben."],
+             ["registered", "Solo usuarios registrados", "que la vean en tu perfil o tengan el link."],
+             ["public", "P\u00fablica.", "Cualquiera con el link, sin cuenta."]].map(([v, b, s]) => `
+          <label class="check"><input type="radio" name="privacy" value="${v}" ${L.privacy === v ? "checked" : ""}>
+            <span><b>${b}</b> ${s}</span></label>`).join("")}
+        </fieldset>
+        <div class="full actions"><button type="submit">Guardar</button></div>
+      </form>
+
+      ${requests.length ? `
+      <h3>Piden seguir esta lista (${requests.length})</h3>
+      <div class="list">
+        ${requests.map(u => personRow(u, `
+          <button data-mg-accept="${esc(u.username)}">Aceptar</button>
+          <button class="link" data-mg-reject="${esc(u.username)}">Rechazar</button>`)).join("")}
+      </div>` : ""}
+
+      <h3>Talles y medidas</h3>
+      ${sizesEditorHtml(sizes || {}, "sus talles")}
+
+      <h3>Qui\u00e9nes la administran</h3>
+      <div class="list">
+        ${L.managers.map(m => personRow(m, m.username === me.username ? `<span class="meta">vos</span>`
+          : `<button class="link" data-rm-manager="${esc(m.username)}">Quitar</button>`)).join("")}
+      </div>
+      <form id="inviteForm" class="toolbar" style="margin-top:10px">
+        <input name="username" placeholder="@usuario para invitar" required autocapitalize="none">
+        <button type="submit" class="secondary">Invitar</button>
+      </form>
+      <p class="meta">Le llega la invitaci\u00f3n en Mi lista. Puede editar todo igual que vos y ver las reservas.</p>
+
+      <div class="danger-zone">
+        ${L.managers.length > 1 ? `<button class="link" id="leaveList">Dejar de administrarla</button>` : ""}
+        <button class="danger" id="deleteList">Eliminar esta lista</button>
+      </div>
+    </details>`;
+}
+
+function bindManagedSettings(L) {
+  const det = document.getElementById("mgSettings");
+  det.addEventListener("toggle", () => { showSettings = det.open; });
+  const base = `/managed/${encodeURIComponent(L.username)}`;
+  document.getElementById("mgForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const body = { display_name: f.display_name.value.trim(), privacy: f.querySelector("input[name=privacy]:checked").value };
+    if (f.birthday.value) body.birthday = f.birthday.value; else body.clear_birthday = true;
+    run(() => api(base, { method: "PATCH", body }), "Guardado");
+  });
+  document.getElementById("mgAvatar").addEventListener("change", (ev) => {
+    const file = ev.target.files[0];
+    if (file) run(() => apiUpload("/me/avatar", file), "Foto actualizada");
+  });
+  const rm = document.getElementById("mgRmAvatar");
+  if (rm) rm.addEventListener("click", () => run(() => api("/me/avatar", { method: "DELETE" }), "Foto quitada"));
+  bindSizesForm();
+  view.querySelectorAll("button[data-mg-accept]").forEach(b => b.addEventListener("click", () =>
+    run(() => api(`/me/follow-requests/${encodeURIComponent(b.dataset.mgAccept)}/accept`, { method: "POST" }), "Aceptada")));
+  view.querySelectorAll("button[data-mg-reject]").forEach(b => b.addEventListener("click", () =>
+    run(() => api(`/me/follow-requests/${encodeURIComponent(b.dataset.mgReject)}`, { method: "DELETE" }), "Rechazada")));
+  document.getElementById("inviteForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const u = ev.target.username.value.trim().replace(/^@/, "");
+    run(() => api(`${base}/managers`, { method: "POST", body: { username: u } }), `Invitaci\u00f3n enviada a @${u}`);
+  });
+  view.querySelectorAll("button[data-rm-manager]").forEach(b => b.addEventListener("click", () => {
+    if (confirm(`\u00bfSacar a @${b.dataset.rmManager} de los administradores?`)) {
+      run(() => api(`${base}/managers/${encodeURIComponent(b.dataset.rmManager)}`, { method: "DELETE" }), "Listo");
+    }
+  }));
+  const leave = document.getElementById("leaveList");
+  if (leave) leave.addEventListener("click", () => {
+    if (confirm(`\u00bfDejar de administrar la lista de ${L.display_name}? La siguen manejando los dem\u00e1s.`)) {
+      run(async () => {
+        await api(`${base}/managers/${encodeURIComponent(me.username)}`, { method: "DELETE" });
+        location.hash = "#/mine";
+      }, "Listo");
+    }
+  });
+  document.getElementById("deleteList").addEventListener("click", () => {
+    const typed = prompt(`Eliminar la lista de ${L.display_name} con todos sus deseos y fotos. No se puede deshacer.\\n\\nEscrib\u00ed ${L.display_name} para confirmar:`);
+    if (typed === null) return;
+    if (typed.trim().toLowerCase() !== L.display_name.trim().toLowerCase()) { toast("El nombre no coincide", true); return; }
+    run(async () => {
+      await api(base, { method: "DELETE" });
+      showSettings = false;
+      location.hash = "#/mine";
+    }, "Lista eliminada");
+  });
+}
+
 // ---------- compartir ----------
 
 let myShare = null;
 
+function shareOwner() {
+  return actingList || me;
+}
+
 function shareUrl() {
-  return (myShare && myShare.url) || (location.origin + "/l/" + encodeURIComponent(me.username));
+  return (myShare && myShare.url) || (location.origin + "/l/" + encodeURIComponent(shareOwner().username));
+}
+
+function shareText(url) {
+  return actingList
+    ? `Mir\u00e1 la lista de deseos de ${actingList.display_name}: ${url}`
+    : "Mir\u00e1 mi lista de deseos: " + url;
 }
 
 function shareBox() {
-  if (me.privacy === "private") {
+  const o = shareOwner();
+  if (o.privacy === "private") {
     const url = shareUrl();
-    const text = "Mir\u00e1 mi lista de deseos: " + url;
+    const text = shareText(url);
     return `<div class="card share">
     <div class="share-row">
       <div class="main">
-        <div class="title">Tu link secreto</div>
-        <div class="meta">Tu cuenta es privada. Quien tenga este link ve tu lista sin cuenta, y si entra queda
-          sigui\u00e9ndote sin pedirte permiso. Mandalo solo a quien quieras.</div>
+        <div class="title">${actingList ? "Link secreto de la lista de " + esc(o.display_name) : "Tu link secreto"}</div>
+        <div class="meta">${actingList ? "La lista es privada." : "Tu cuenta es privada."} Quien tenga este link la ve sin cuenta, y si entra queda
+          sigui\u00e9ndola sin pedir permiso. Mandalo solo a quien quieras.</div>
         <div class="share-url"><code>${esc(url)}</code></div>
       </div>
       <div class="actions">
@@ -973,18 +1311,23 @@ function shareBox() {
     </div>
   </div>`;
   }
-  if (!me.list_public) {
-    return `<div class="card share">
+  if (!o.list_public) {
+    return actingList
+      ? `<div class="card share">
+      <div class="meta">Solo la ven usuarios registrados que tengan el link <b>${esc(location.origin)}/#/u/${esc(o.username)}</b>
+      o la vean en tu perfil. Cambi\u00e1 la privacidad en <b>Ajustes</b> (abajo) para compartirla con un link.</div>
+    </div>`
+      : `<div class="card share">
       <div class="meta">Tu lista es privada: solo la ven usuarios registrados que te buscan por <b>@${esc(me.username)}</b>.
       <a href="#/profile">Hacela p\u00fablica</a> para compartirla con un link.</div>
     </div>`;
   }
   const url = shareUrl();
-  const text = "Mir\u00e1 mi lista de deseos: " + url;
+  const text = shareText(url);
   return `<div class="card share">
     <div class="share-row">
       <div class="main">
-        <div class="title">Compart\u00ed tu lista</div>
+        <div class="title">${actingList ? "Compart\u00ed la lista de " + esc(o.display_name) : "Compart\u00ed tu lista"}</div>
         <div class="share-url"><code>${esc(url)}</code></div>
       </div>
       <div class="actions">
@@ -1046,9 +1389,11 @@ async function renderPublic(username, k) {
       ${avatarHtml(u, 72)}
       <div>
         <h1>${esc(u.display_name)}</h1>
-        <p class="sub">${n === 1 ? "1 deseo" : n + " deseos"} \u00b7 eleg\u00ed algo y reservalo para que nadie lo repita</p>
+        <p class="sub">${n === 1 ? "1 deseo" : n + " deseos"}${data.birthday ? " \u00b7 cumple el " + fBirthday(data.birthday) : ""} \u00b7 eleg\u00ed algo y reservalo para que nadie lo repita</p>
+        ${data.managed_by && data.managed_by.length ? `<div class="meta">Lista administrada por ${data.managed_by.map(m => esc(m.display_name)).join(", ")}</div>` : ""}
       </div>
     </div>
+    ${sizesCard(data.sizes, u.display_name)}
     <div class="list">
       ${n === 0 ? `<div class="empty">Todav\u00eda no carg\u00f3 deseos.</div>` : data.wishes.map(w => `
         <div class="item">
@@ -1406,7 +1751,7 @@ function updateTopbar(page) {
   if (pa) pa.innerHTML = "Personas" + (me.pending_requests ? ` <span class="count">${me.pending_requests}</span>` : "");
   document.querySelectorAll("nav a").forEach(a => {
     const r = a.dataset.route;
-    a.classList.toggle("active", r === page || (page === "u" && r === "following")
+    a.classList.toggle("active", r === page || (page === "u" && r === "following") || (page === "lista" && r === "mine")
       || ((page === "g" || page === "i") && r === "groups"));
   });
 }
@@ -1598,10 +1943,16 @@ async function route() {
     }
   }
 
+  actingAs = null;
+  actingList = null;
   updateTopbar(page);
 
   try {
-    if (page === "following") await renderFollowing();
+    if (page === "lista" && parts[1]) {
+      actingAs = decodeURIComponent(parts[1]).toLowerCase();
+      await renderMine();
+    }
+    else if (page === "following") await renderFollowing();
     else if (page === "reservations") await renderReservations();
     else if (page === "profile") await renderProfile();
     else if (page === "verified") location.replace("#/mine");
@@ -1611,6 +1962,7 @@ async function route() {
     else if (page === "login" || page === "register") location.hash = "#/mine";
     else await renderMine();
   } catch (e) {
+    if (actingAs) { actingAs = null; toast(e.message, true); location.replace("#/mine"); return; }
     view.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
 }
